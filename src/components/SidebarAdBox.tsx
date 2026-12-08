@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { ExternalLink } from 'lucide-react';
 import type { SidebarAdConfig } from '../types';
+import { ADSTERRA_SLOT_CODES, AdsterraBanner } from './AdsterraBanner';
 
 interface SidebarAdBoxProps {
   ad: SidebarAdConfig;
@@ -32,13 +33,21 @@ export const SidebarAdBox: React.FC<SidebarAdBoxProps> = ({
   const boxRef = useRef<HTMLDivElement>(null);
   const trackedRef = useRef(false);
 
+  const staticSlotCode = (ADSTERRA_SLOT_CODES[ad.id] || '').trim();
+  const activeHtmlCode =
+    ad.mode === 'html' && ad.htmlCode.trim().length > 0
+      ? ad.htmlCode.trim()
+      : ad.mode !== 'media' || !isSafeHttpUrl(ad.mediaUrl)
+      ? staticSlotCode
+      : '';
+
   const hasCreative =
-    (ad.mode === 'html' && ad.htmlCode.trim().length > 0) ||
+    activeHtmlCode.length > 0 ||
     (ad.mode === 'media' && isSafeHttpUrl(ad.mediaUrl));
 
   useEffect(() => {
     trackedRef.current = false;
-  }, [ad.id, ad.mode, ad.mediaUrl, ad.htmlCode, ad.active]);
+  }, [ad.id, ad.mode, ad.mediaUrl, activeHtmlCode, ad.active]);
 
   useEffect(() => {
     if (!ad.active || !hasCreative || trackedRef.current) return;
@@ -69,18 +78,12 @@ export const SidebarAdBox: React.FC<SidebarAdBoxProps> = ({
       aria-label={ad.label}
       className="w-[300px] h-[250px] overflow-hidden rounded-xl bg-white dark:bg-[#151921] border border-zinc-200/90 dark:border-zinc-800 shadow-xs relative shrink-0"
     >
-      {ad.mode === 'html' && ad.htmlCode.trim().length > 0 ? (
+      {activeHtmlCode.length > 0 ? (
         <div
           className="w-[300px] h-[250px] overflow-hidden"
           onClick={() => onTrackClick?.(ad.id)}
         >
-          <iframe
-            title={ad.label}
-            srcDoc={buildSandboxedAdDoc(ad.htmlCode)}
-            sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
-            scrolling="no"
-            className="w-[300px] h-[250px] border-0 overflow-hidden block"
-          />
+          <AdsterraBanner title={ad.label} adCode={activeHtmlCode} />
         </div>
       ) : ad.mode === 'media' && isSafeHttpUrl(ad.mediaUrl) ? (
         safeTarget ? (
