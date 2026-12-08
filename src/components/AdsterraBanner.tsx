@@ -7,7 +7,16 @@ import type { SidebarSlotId } from '../types';
  */
 export const ADSTERRA_SLOT_CODES: Record<SidebarSlotId, string> = {
   // 1. Kutu Kodu (Left Ad 1 - Top):
-  left1: ``,
+  left1: `<script>
+  atOptions = {
+    'key' : '9b72a22e96f6ea7148837ae0e5250b93',
+    'format' : 'iframe',
+    'height' : 250,
+    'width' : 300,
+    'params' : {}
+  };
+</script>
+<script data-cfasync="false" src="https://bauval.org/22/9b72a22e96f6ea7148837ae0e5250b93"></script>`,
   // 2. Kutu Kodu (Left Ad 2 - Bottom):
   left2: ``,
   // 3. Kutu Kodu (Right Ad 1 - Top):
