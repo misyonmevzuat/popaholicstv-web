@@ -1,0 +1,6 @@
+{
+  "name": "Popaholics TV",
+  "description": "US skincare and extraction video app with instant alerts, dark mode, Shorts, and personalized viewing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

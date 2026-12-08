@@ -1,0 +1,222 @@
+export type VideoCategoryId =
+  | 'all'
+  | 'for-you'
+  | 'blackheads'
+  | 'cysts'
+  | 'acne'
+  | 'spa'
+  | 'pores';
+
+export interface VideoCategory {
+  id: VideoCategoryId;
+  label: string;
+  description: string;
+}
+
+export type VideoPlatform =
+  | 'youtube'
+  | 'tiktok'
+  | 'instagram'
+  | 'facebook'
+  | 'twitter'
+  | 'reddit'
+  | 'rumble'
+  | 'pinterest'
+  | 'twitch'
+  | 'vk'
+  | 'vimeo'
+  | 'dailymotion'
+  | 'direct'
+  | 'iframe';
+
+export interface VideoItem {
+  id: string;
+  wpId: number;
+  youtubeId: string;
+  platform?: VideoPlatform;
+  embedUrl?: string;
+  customThumbnailUrl?: string;
+  slug: string;
+  title: string;
+  description?: string;
+  category: Exclude<VideoCategoryId, 'all' | 'for-you'>;
+  categoryLabel: string;
+  publishedAt: string;
+  sourceUrl: string;
+  thumbnailUrl: string;
+  channelHint: string;
+  tags: string[];
+  isShort?: boolean;
+  pinned?: boolean;
+  viewCount?: number;
+}
+
+export interface ShortItem {
+  id: string;
+  youtubeId: string;
+  title: string;
+  categoryLabel: string;
+  thumbnailUrl: string;
+  channelHint?: string;
+  viewCount?: number;
+}
+
+export interface VideosApiResponse {
+  videos: VideoItem[];
+  page: number;
+  totalPages: number;
+  totalItems: number;
+  source: 'live' | 'fallback';
+}
+
+export interface ShortsApiResponse {
+  shorts: ShortItem[];
+  source: 'live' | 'fallback';
+}
+
+export interface AppNotification {
+  id: string;
+  title: string;
+  body: string;
+  category: Exclude<VideoCategoryId, 'all' | 'for-you'>;
+  youtubeId: string;
+  videoId?: string;
+  createdAt: string;
+  read: boolean;
+}
+
+export interface NotificationSettings {
+  browserEnabled: boolean;
+  categories: Record<Exclude<VideoCategoryId, 'all' | 'for-you'>, boolean>;
+  shortsAlerts: boolean;
+}
+
+export interface AdminAuthStatus {
+  mode: 'env' | 'claimed' | 'default';
+  authenticated: boolean;
+}
+
+export interface YouTubeCandidateItem {
+  youtubeId: string;
+  title: string;
+  description?: string;
+  publishedAt?: string;
+  channelHint: string;
+  thumbnailUrl: string;
+  category: Exclude<VideoCategoryId, 'all' | 'for-you'>;
+  categoryLabel: string;
+  isShort: boolean;
+  durationText?: string;
+  alreadyInApp?: boolean;
+}
+
+export interface YouTubeChannelMatch {
+  path: string;
+  channelId?: string;
+  uploadsPlaylistId?: string;
+  title: string;
+  subtitle: string;
+}
+
+export interface YouTubeSearchResponse {
+  items: YouTubeCandidateItem[];
+  nextPageToken: string | null;
+  totalResults: number | null;
+  source: 'youtube-api-v3' | 'fallback';
+  error?: string;
+}
+
+export interface YouTubeChannelResponse {
+  channelName: string;
+  channelId?: string;
+  uploadsPlaylistId?: string;
+  resolvedPath: string;
+  matchedChannels: YouTubeChannelMatch[];
+  items: YouTubeCandidateItem[];
+  nextPageToken: string | null;
+  totalResults: number | null;
+  source: 'youtube-api-v3' | 'fallback';
+  error?: string;
+}
+
+export interface CatalogVerifyResult {
+  youtubeId: string;
+  kind: 'video' | 'short';
+  title: string;
+  inCatalog: boolean;
+  playable: boolean;
+  status: 'verified' | 'unplayable' | 'missing';
+  reason: string;
+}
+
+export interface CatalogVerifyResponse {
+  checkedAt: string;
+  totalChecked: number;
+  verifiedCount: number;
+  issueCount: number;
+  results: CatalogVerifyResult[];
+}
+
+export type SidebarSlotId = 'left1' | 'left2' | 'right1' | 'right2';
+
+export interface SidebarAdConfig {
+  id: SidebarSlotId;
+  label: string;
+  mode: 'media' | 'html';
+  htmlCode: string;
+  mediaUrl: string;
+  mediaType: 'image' | 'video';
+  targetUrl: string;
+  active: boolean;
+  views: number;
+  clicks: number;
+}
+
+export interface InFeedAdItem {
+  id: string;
+  headline: string;
+  ctaLabel: string;
+  mode: 'media' | 'html';
+  htmlCode: string;
+  mediaUrl: string;
+  mediaType: 'video' | 'image';
+  targetUrl: string;
+  active: boolean;
+  views: number;
+  clicks: number;
+}
+
+export interface AdsConfig {
+  sidebar: Record<SidebarSlotId, SidebarAdConfig>;
+  inFeedInterval: number;
+  inFeedAds: InFeedAdItem[];
+}
+
+export interface SiteSettings {
+  siteTitle: string;
+  metaDescription: string;
+  footerDisclosure: string;
+  copyrightText: string;
+  youtubeApiKeyConfigured?: boolean;
+  youtubeApiKeySource?: 'env' | 'studio' | 'none';
+  youtubeApiKeyMasked?: string;
+}
+
+export interface PublicBootstrapResponse {
+  ads: {
+    sidebar: Record<SidebarSlotId, SidebarAdConfig>;
+    inFeedInterval: number;
+    inFeedAds: InFeedAdItem[];
+  };
+  settings: SiteSettings;
+}
+
+export interface ContactMessage {
+  id: string;
+  name: string;
+  email: string;
+  topic: string;
+  message: string;
+  createdAt: string;
+  read: boolean;
+}
