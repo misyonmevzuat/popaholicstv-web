@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   FileText,
   Globe,
+  Heart,
   Loader2,
   Mail,
   Send,
@@ -108,8 +109,9 @@ export const FooterSection: React.FC<FooterSectionProps> = ({
                 onClick={() => handleOpen('contact')}
                 className="hover:text-[#C8641B] dark:hover:text-[#EE8B42] transition-colors inline-flex items-center gap-1.5"
               >
-                <Mail className="w-3.5 h-3.5" aria-hidden="true" />
+                <Heart className="w-3 h-3 text-red-500 fill-red-500 shrink-0" aria-hidden="true" />
                 <span>Contact Us</span>
+                <Heart className="w-3 h-3 text-red-500 fill-red-500 shrink-0" aria-hidden="true" />
               </button>
               <a
                 href="/sitemap.xml"

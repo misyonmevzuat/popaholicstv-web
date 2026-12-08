@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'fs';
+import http from 'http';
 import path from 'path';
 
 type CategoryKey = 'blackheads' | 'cysts' | 'acne' | 'spa' | 'pores';
@@ -4138,12 +4139,18 @@ async function startServer() {
     });
   });
 
+  const httpServer = http.createServer(app);
   const isDev =
     process.argv.includes('--dev') || process.env.NODE_ENV === 'development';
   if (isDev) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        ws: { server: httpServer },
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+      },
       appType: 'custom',
     });
     app.use(vite.middlewares);
@@ -4183,7 +4190,7 @@ async function startServer() {
   }
 
   const PORT = Number(process.env.PORT) || 3000;
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Popaholics TV server listening on http://localhost:${PORT}`);
   });
 }

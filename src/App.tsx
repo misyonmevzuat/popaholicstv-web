@@ -3,8 +3,8 @@ import {
   ArrowLeft,
   Bookmark,
   Film,
+  Heart,
   Home,
-  Mail,
   Moon,
   Plus,
   Search,
@@ -710,13 +710,15 @@ export default function App() {
             <button
               type="button"
               onClick={() => setLegalModal('contact')}
-              className={`py-1 whitespace-nowrap shrink-0 transition-colors ${
+              className={`py-1 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
                 legalModal === 'contact'
                   ? 'text-zinc-900 dark:text-zinc-50 border-b-2 border-[#E07E33]'
                   : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
               }`}
             >
-              Contact Us
+              <Heart className="w-3.5 h-3.5 text-red-500 fill-red-500 shrink-0" aria-hidden="true" />
+              <span>Contact Us</span>
+              <Heart className="w-3.5 h-3.5 text-red-500 fill-red-500 shrink-0" aria-hidden="true" />
             </button>
           </nav>
 
@@ -728,8 +730,9 @@ export default function App() {
               className="md:hidden min-h-[38px] px-2.5 flex items-center gap-1 rounded-xl text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/70 transition-colors whitespace-nowrap"
               aria-label="Contact Us"
             >
-              <Mail className="w-4 h-4" aria-hidden="true" />
+              <Heart className="w-3 h-3 text-red-500 fill-red-500 shrink-0" aria-hidden="true" />
               <span>Contact Us</span>
+              <Heart className="w-3 h-3 text-red-500 fill-red-500 shrink-0" aria-hidden="true" />
             </button>
 
             <button
