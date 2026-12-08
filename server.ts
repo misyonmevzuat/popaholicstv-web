@@ -831,15 +831,25 @@ interface VerifiedAdminCaller {
   authorized: boolean;
   uid: string | null;
   email: string | null;
+  reason?: string | null;
 }
 
 async function verifyAdminRequest(authHeader: string | undefined): Promise<VerifiedAdminCaller> {
-  if (!firebaseAdminApp || !authHeader || !authHeader.startsWith('Bearer ')) {
-    return { authenticated: false, authorized: false, uid: null, email: null };
+  if (!firebaseAdminApp) {
+    return {
+      authenticated: false,
+      authorized: false,
+      uid: null,
+      email: null,
+      reason: 'missing_firebase_config',
+    };
+  }
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return { authenticated: false, authorized: false, uid: null, email: null, reason: null };
   }
   const token = authHeader.slice(7).trim();
   if (!token) {
-    return { authenticated: false, authorized: false, uid: null, email: null };
+    return { authenticated: false, authorized: false, uid: null, email: null, reason: null };
   }
   try {
     const decoded = await getAdminAuth(firebaseAdminApp).verifyIdToken(token);
@@ -847,14 +857,24 @@ async function verifyAdminRequest(authHeader: string | undefined): Promise<Verif
     const emailVerified = decoded.email_verified === true;
     const allowed = getAllowedAdminEmails();
     const authorized = Boolean(email && emailVerified && allowed.has(email.toLowerCase()));
+    const reason = authorized
+      ? null
+      : !emailVerified
+        ? 'email_unverified'
+        : 'not_authorized';
     return {
       authenticated: true,
       authorized,
       uid: decoded.uid || null,
       email: email || null,
+      reason,
     };
-  } catch {
-    return { authenticated: false, authorized: false, uid: null, email: null };
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn('[admin-auth] verifyIdToken failed:', code || msg);
+    const reason = code === 'auth/id-token-expired' ? 'token_expired' : 'token_invalid';
+    return { authenticated: false, authorized: false, uid: null, email: null, reason };
   }
 }
 
@@ -3081,12 +3101,14 @@ async function startServer() {
 
   // --- Admin Studio Google Auth Status Route ---
   app.get('/api/admin/status', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const caller = await verifyAdminRequest(req.headers.authorization);
     res.json({
       mode: 'google',
       authenticated: caller.authenticated,
       authorized: caller.authorized,
       email: caller.email,
+      reason: caller.reason ?? null,
     });
   });
 

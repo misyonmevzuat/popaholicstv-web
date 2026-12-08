@@ -96,6 +96,7 @@ export interface AdminAuthStatus {
   authenticated: boolean;
   authorized: boolean;
   email: string | null;
+  reason?: string | null;
 }
 
 export interface YouTubeCandidateItem {

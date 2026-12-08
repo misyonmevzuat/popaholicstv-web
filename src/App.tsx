@@ -21,7 +21,12 @@ import { SidebarAdBox } from './components/SidebarAdBox';
 import { VideoCard } from './components/VideoCard';
 import { usePersonalization } from './hooks/usePersonalization';
 import { useTheme } from './hooks/useTheme';
-import { auth, onIdTokenChanged, signOutGoogle } from './firebase';
+import {
+  auth,
+  onIdTokenChanged,
+  resolveGoogleRedirectResult,
+  signOutGoogle,
+} from './firebase';
 import { detectVideoPlatform } from './utils/videoPlatform';
 import type {
   AdsConfig,
@@ -191,6 +196,8 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
+    void resolveGoogleRedirectResult().catch(() => null);
+
     const unsubscribe = onIdTokenChanged(auth, async (user) => {
       if (!active) return;
       if (!user) {
@@ -204,6 +211,7 @@ export default function App() {
       try {
         const token = await user.getIdToken();
         const res = await fetch('/api/admin/status', {
+          cache: 'no-store',
           headers: { Authorization: `Bearer ${token}` },
         });
         if (!active) return;

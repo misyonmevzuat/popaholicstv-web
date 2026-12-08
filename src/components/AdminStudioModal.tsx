@@ -34,7 +34,13 @@ import {
   X,
 } from 'lucide-react';
 import { NICHE_CATEGORIES } from '../constants';
-import { signInWithGooglePopup, signOutGoogle } from '../firebase';
+import {
+  isEmbeddedInIframe,
+  resolveGoogleRedirectResult,
+  signInWithGooglePopup,
+  signInWithGoogleRedirect,
+  signOutGoogle,
+} from '../firebase';
 import {
   detectVideoPlatform,
   parseUniversalVideoInput,
@@ -177,6 +183,9 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
   const [authStatus, setAuthStatus] = useState<AdminAuthStatus | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [showFallbackOptions, setShowFallbackOptions] = useState(false);
+  const [showDomainHelp, setShowDomainHelp] = useState(false);
+  const inIframe = useMemo(() => isEmbeddedInIframe(), []);
 
   const [activeTab, setActiveTab] = useState<StudioTab>('add-video');
   const [addSubMode, setAddSubMode] = useState<AddSubMode>('single');
@@ -311,6 +320,7 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
     setAuthLoading(true);
     try {
       const res = await fetch('/api/admin/status', {
+        cache: 'no-store',
         headers: adminToken ? { Authorization: `Bearer ${adminToken}` } : {},
       });
       if (res.ok) {
@@ -418,13 +428,53 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
   }, [adminToken, onSetAdminToken]);
 
   useEffect(() => {
-    if (open) {
-      setAuthError(null);
-      setErrorBanner(null);
-      setStatusBanner(null);
-      void checkAuthStatus();
-    }
-  }, [open, checkAuthStatus]);
+    if (!open) return;
+    setAuthError(null);
+    setShowFallbackOptions(false);
+    setShowDomainHelp(false);
+    setErrorBanner(null);
+    setStatusBanner(null);
+
+    void (async () => {
+      try {
+        const redirectedUser = await resolveGoogleRedirectResult();
+        if (redirectedUser) {
+          const token = await redirectedUser.getIdToken();
+          const res = await fetch('/api/admin/status', {
+            cache: 'no-store',
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          const data = (res.ok ? await res.json() : null) as AdminAuthStatus | null;
+          if (data) {
+            setAuthStatus(data);
+            if (data.authorized) {
+              onSetAdminToken(token);
+              return;
+            }
+            onSetAdminToken(null);
+            setAuthError(
+              data.email
+                ? `"${data.email}" hesabı + Studio yöneticisi olarak yetkili değil.`
+                : `Google oturumu doğrulanamadı (${data.reason || 'unauthorized'}).`
+            );
+            return;
+          }
+        }
+      } catch (err) {
+        const code = (err as { code?: string })?.code || '';
+        const msg = err instanceof Error ? err.message : '';
+        if (code === 'auth/unauthorized-domain') {
+          setShowDomainHelp(true);
+          setAuthError(
+            `Bu alan adı (${window.location.hostname}) Firebase Authorized Domains listesinde tanımlı değil.`
+          );
+        } else if (code || msg) {
+          setAuthError(`Google yönlendirme girişi tamamlanamadı (${code || msg}).`);
+        }
+      }
+      await checkAuthStatus();
+    })();
+  }, [open, checkAuthStatus, onSetAdminToken]);
 
   useEffect(() => {
     if (!open || !adminToken) return;
@@ -457,49 +507,100 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
 
   const handleGoogleSignIn = async () => {
     setAuthError(null);
+    setShowFallbackOptions(false);
+    setShowDomainHelp(false);
     setAuthLoading(true);
     try {
       const user = await signInWithGooglePopup();
       const token = await user.getIdToken();
       const res = await fetch('/api/admin/status', {
+        cache: 'no-store',
         headers: { Authorization: `Bearer ${token}` },
       });
       const data = (res.ok ? await res.json() : null) as AdminAuthStatus | null;
       if (!data) {
-        setAuthError('Could not verify Google account with server.');
+        setAuthError('Sunucu doğrulama yanıtı alınamadı. Lütfen tekrar deneyin.');
         return;
       }
       setAuthStatus(data);
       if (!data.authorized) {
         onSetAdminToken(null);
-        setAuthError(
-          data.email
-            ? `"${data.email}" does not have administrator access.`
-            : 'This Google account is not authorized as an administrator.'
-        );
+        if (data.reason === 'token_invalid' || data.reason === 'token_expired') {
+          setAuthError(
+            `Sunucu Google oturum jetonunu doğrulayamadı (${data.reason}). Sayfayı yenileyip tekrar deneyin.`
+          );
+        } else if (data.reason === 'email_unverified') {
+          setAuthError(`"${data.email || 'Google hesabı'}" e-posta adresi doğrulanmamış.`);
+        } else {
+          setAuthError(
+            data.email
+              ? `"${data.email}" hesabı + Studio yöneticisi olarak yetkili değil.`
+              : 'Bu Google hesabı yönetici olarak yetkilendirilmemiş.'
+          );
+        }
         return;
       }
       onSetAdminToken(token);
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
+      const rawMessage = err instanceof Error ? err.message : '';
       if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        setAuthError('Google sign-in popup was closed before completing.');
-      } else if (code === 'auth/popup-blocked') {
-        setAuthError('Pop-up was blocked by your browser. Please allow pop-ups and try again.');
-      } else if (code === 'auth/unauthorized-domain') {
+        setShowFallbackOptions(true);
         setAuthError(
-          'This domain must be added to Firebase Console → Authentication → Authorized domains.'
+          inIframe
+            ? 'Google giriş penceresi tamamlanmadan kapandı veya önizleme çerçevesi tarafından engellendi.'
+            : 'Google giriş penceresi tamamlanmadan kapatıldı.'
+        );
+      } else if (code === 'auth/popup-blocked') {
+        setShowFallbackOptions(true);
+        setAuthError(
+          'Tarayıcı açılır pencereyi (pop-up) engelledi. Pop-up izni verin veya aşağıdaki alternatif yöntemi kullanın.'
+        );
+      } else if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        setShowDomainHelp(true);
+        setAuthError(
+          `Bu alan adı (${host}) Firebase Yetkili Alan Adları (Authorized Domains) listesinde ekli değil.`
+        );
+      } else if (code === 'auth/internal-error' || code === 'auth/operation-not-supported-in-this-environment') {
+        setShowFallbackOptions(true);
+        setAuthError(
+          `Tarayıcı oturum penceresini açamadı (${code}). Aşağıdaki alternatif giriş seçeneğini kullanın.`
         );
       } else {
-        setAuthError('Could not complete Google sign-in right now.');
+        setShowFallbackOptions(true);
+        setAuthError(`Google girişi tamamlanamadı (${code || rawMessage || 'unknown_error'}).`);
       }
     } finally {
       setAuthLoading(false);
     }
   };
 
+  const handleGoogleRedirectSignIn = async () => {
+    setAuthError(null);
+    setAuthLoading(true);
+    try {
+      await signInWithGoogleRedirect();
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      const rawMessage = err instanceof Error ? err.message : '';
+      setAuthLoading(false);
+      if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        setShowDomainHelp(true);
+        setAuthError(
+          `Bu alan adı (${host}) Firebase Yetkili Alan Adları (Authorized Domains) listesinde ekli değil.`
+        );
+      } else {
+        setAuthError(`Yönlendirme ile giriş başlatılamadı (${code || rawMessage || 'unknown_error'}).`);
+      }
+    }
+  };
+
   const handleGoogleSignOut = async () => {
     setAuthError(null);
+    setShowFallbackOptions(false);
+    setShowDomainHelp(false);
     if (onSignOutAdmin) {
       await onSignOutAdmin();
     } else {
@@ -1642,19 +1743,36 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
                   <ShieldCheck className="w-6 h-6" />
                 </span>
                 <h3 className="text-lg font-bold text-zinc-900 dark:text-zinc-50">
-                  Admin Sign-In with Google
+                  Google ile Yönetici Girişi
                 </h3>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-                  Sign in with your authorized Google account to manage videos, permanent deletions, Ad Manager, and SEO settings.
+                  Video yönetimi, kalıcı silme, Ad Manager ve SEO ayarları için yetkili Google hesabınızla giriş yapın.
                 </p>
               </div>
 
               {(authError || (!authLoading && signedInEmail && !adminToken)) && (
-                <div className="text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 rounded-xl px-3.5 py-2.5 text-center space-y-1">
+                <div className="text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 rounded-xl px-3.5 py-2.5 text-center space-y-2">
                   <p>
                     {authError ||
-                      `"${signedInEmail}" does not have administrator access to + Studio.`}
+                      `"${signedInEmail}" hesabı + Studio yöneticisi olarak yetkili değil.`}
                   </p>
+                  {showDomainHelp && typeof window !== 'undefined' && (
+                    <div className="pt-1 border-t border-red-200/70 dark:border-red-900/40 text-[11px] text-zinc-700 dark:text-zinc-300 space-y-1.5">
+                      <p>
+                        Firebase Console → Authentication → Settings → Authorized domains bölümüne{' '}
+                        <strong className="font-mono">{window.location.hostname}</strong> alan adını ekleyin.
+                      </p>
+                      <a
+                        href="https://console.firebase.google.com/project/gen-lang-client-0083116558/authentication/settings"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-semibold text-[#C8641B] dark:text-[#EE8B42] hover:underline"
+                      >
+                        <span>Firebase Yetkili Alan Adlarını Aç</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1689,12 +1807,35 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
                   )}
                   <span>
                     {authLoading
-                      ? 'Connecting Google Account...'
+                      ? 'Google Hesabına Bağlanılıyor...'
                       : signedInEmail
-                      ? 'Switch Google Account'
+                      ? 'Google Hesabını Değiştir'
                       : 'Sign in with Google'}
                   </span>
                 </button>
+
+                {showFallbackOptions && !inIframe && (
+                  <button
+                    type="button"
+                    disabled={authLoading}
+                    onClick={() => void handleGoogleRedirectSignIn()}
+                    className="w-full min-h-[40px] px-4 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs font-semibold text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 inline-flex items-center justify-center gap-2"
+                  >
+                    <span>Pop-up çalışmıyorsa Yönlendirme ile Giriş Yap</span>
+                  </button>
+                )}
+
+                {inIframe && typeof window !== 'undefined' && (
+                  <a
+                    href={window.location.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full min-h-[40px] px-4 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs font-semibold text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 inline-flex items-center justify-center gap-1.5"
+                  >
+                    <span>Pop-up engelleniyorsa Yeni Sekmede Aç</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                )}
 
                 {signedInEmail && (
                   <button
@@ -1703,7 +1844,7 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
                     onClick={() => void handleGoogleSignOut()}
                     className="w-full min-h-[40px] rounded-xl border border-zinc-200 dark:border-zinc-800 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
                   >
-                    Sign Out ({signedInEmail})
+                    Çıkış Yap ({signedInEmail})
                   </button>
                 )}
               </div>
