@@ -16,7 +16,6 @@ import {
   Link2,
   ListVideo,
   Loader2,
-  Lock,
   LogOut,
   Mail,
   Megaphone,
@@ -35,6 +34,7 @@ import {
   X,
 } from 'lucide-react';
 import { NICHE_CATEGORIES } from '../constants';
+import { signInWithGooglePopup, signOutGoogle } from '../firebase';
 import {
   detectVideoPlatform,
   parseUniversalVideoInput,
@@ -62,7 +62,9 @@ import type {
 interface AdminStudioModalProps {
   open: boolean;
   adminToken: string | null;
+  signedInEmail?: string | null;
   onSetAdminToken: (token: string | null) => void;
+  onSignOutAdmin?: () => Promise<void> | void;
   onClose: () => void;
   onCatalogUpdated: () => void;
   onConfigUpdated: () => void;
@@ -164,7 +166,9 @@ function parseCsvAds(csvText: string): Array<Partial<InFeedAdItem>> {
 export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
   open,
   adminToken,
+  signedInEmail = null,
   onSetAdminToken,
+  onSignOutAdmin,
   onClose,
   onCatalogUpdated,
   onConfigUpdated,
@@ -172,8 +176,6 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
 }) => {
   const [authStatus, setAuthStatus] = useState<AdminAuthStatus | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
-  const [passwordInput, setPasswordInput] = useState('');
-  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<StudioTab>('add-video');
@@ -292,8 +294,6 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
   const [clearingApiKey, setClearingApiKey] = useState(false);
   const [loadingSettings, setLoadingSettings] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
-  const [newAdminPassword, setNewAdminPassword] = useState('');
-  const [updatingPassword, setUpdatingPassword] = useState(false);
 
   // Inbox Messages state
   const [inboxMessages, setInboxMessages] = useState<ContactMessage[]>([]);
@@ -316,7 +316,7 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
       if (res.ok) {
         const data = (await res.json()) as AdminAuthStatus;
         setAuthStatus(data);
-        if (!data.authenticated && adminToken) {
+        if ((!data.authenticated || !data.authorized) && adminToken) {
           onSetAdminToken(null);
         }
       }
@@ -455,65 +455,58 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
     };
   }, [adsDraft, libVideos.length]);
 
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleGoogleSignIn = async () => {
     setAuthError(null);
     setAuthLoading(true);
     try {
-      const res = await fetch('/api/admin/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: passwordInput }),
+      const user = await signInWithGooglePopup();
+      const token = await user.getIdToken();
+      const res = await fetch('/api/admin/status', {
+        headers: { Authorization: `Bearer ${token}` },
       });
-      const data = (await res.json()) as { token?: string; error?: string };
-      if (!res.ok || !data.token) {
-        setAuthError(data.error || 'Incorrect password.');
+      const data = (res.ok ? await res.json() : null) as AdminAuthStatus | null;
+      if (!data) {
+        setAuthError('Could not verify Google account with server.');
         return;
       }
-      onSetAdminToken(data.token);
-      setPasswordInput('');
-      setAuthStatus((prev) => ({ mode: prev?.mode || 'claimed', authenticated: true }));
-    } catch {
-      setAuthError('Connection error while signing in.');
+      setAuthStatus(data);
+      if (!data.authorized) {
+        onSetAdminToken(null);
+        setAuthError(
+          data.email
+            ? `"${data.email}" does not have administrator access.`
+            : 'This Google account is not authorized as an administrator.'
+        );
+        return;
+      }
+      onSetAdminToken(token);
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setAuthError('Google sign-in popup was closed before completing.');
+      } else if (code === 'auth/popup-blocked') {
+        setAuthError('Pop-up was blocked by your browser. Please allow pop-ups and try again.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          'This domain must be added to Firebase Console → Authentication → Authorized domains.'
+        );
+      } else {
+        setAuthError('Could not complete Google sign-in right now.');
+      }
     } finally {
       setAuthLoading(false);
     }
   };
 
-  const handleClaimAdmin = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleGoogleSignOut = async () => {
     setAuthError(null);
-    const trimmed = passwordInput.trim();
-    if (trimmed.length < 6) {
-      setAuthError('Password must be at least 6 characters.');
-      return;
+    if (onSignOutAdmin) {
+      await onSignOutAdmin();
+    } else {
+      await signOutGoogle();
+      onSetAdminToken(null);
     }
-    if (trimmed !== confirmPasswordInput.trim()) {
-      setAuthError('Passwords do not match.');
-      return;
-    }
-    setAuthLoading(true);
-    try {
-      const res = await fetch('/api/admin/claim', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: trimmed }),
-      });
-      const data = (await res.json()) as { token?: string; error?: string };
-      if (!res.ok || !data.token) {
-        setAuthError(data.error || 'Could not create admin password.');
-        void checkAuthStatus();
-        return;
-      }
-      onSetAdminToken(data.token);
-      setPasswordInput('');
-      setConfirmPasswordInput('');
-      setAuthStatus({ mode: 'claimed', authenticated: true });
-    } catch {
-      setAuthError('Connection error while setting admin password.');
-    } finally {
-      setAuthLoading(false);
-    }
+    setAuthStatus({ mode: 'google', authenticated: false, authorized: false, email: null });
   };
 
   // Single Video Add handler
@@ -1280,31 +1273,6 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
     }
   };
 
-  const handleUpdateAdminPassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!adminToken || newAdminPassword.trim().length < 6) return;
-    setUpdatingPassword(true);
-    setErrorBanner(null);
-    try {
-      const res = await fetch('/api/admin/password', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders },
-        body: JSON.stringify({ password: newAdminPassword.trim() }),
-      });
-      const data = (await res.json()) as { error?: string };
-      if (!res.ok) {
-        setErrorBanner(data.error || 'Could not update password.');
-        return;
-      }
-      setNewAdminPassword('');
-      setStatusBanner('Studio password updated securely.');
-    } catch {
-      setErrorBanner('Network error while updating password.');
-    } finally {
-      setUpdatingPassword(false);
-    }
-  };
-
   const handleToggleMessageRead = async (msg: ContactMessage) => {
     if (!adminToken) return;
     try {
@@ -1379,7 +1347,7 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
 
   if (!open) return null;
 
-  const isAuthenticated = Boolean(adminToken && authStatus?.authenticated !== false);
+  const isAuthenticated = Boolean(adminToken && authStatus?.authorized !== false);
 
   const renderCandidateList = (
     list: YouTubeCandidateItem[],
@@ -1637,15 +1605,22 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
 
           <div className="flex items-center gap-1.5">
             {isAuthenticated && (
-              <button
-                type="button"
-                onClick={() => onSetAdminToken(null)}
-                className="min-h-[38px] px-3 rounded-xl text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 inline-flex items-center gap-1.5"
-                title="Lock Studio"
-              >
-                <LogOut className="w-4 h-4" />
-                <span className="hidden sm:inline">Lock</span>
-              </button>
+              <>
+                {(authStatus?.email || signedInEmail) && (
+                  <span className="hidden md:inline-flex items-center px-2.5 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-800 text-[11px] font-medium text-zinc-600 dark:text-zinc-300">
+                    {authStatus?.email || signedInEmail}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleGoogleSignOut()}
+                  className="min-h-[38px] px-3 rounded-xl text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 inline-flex items-center gap-1.5"
+                  title="Sign out of Google Admin"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span className="hidden sm:inline">Sign Out</span>
+                </button>
+              </>
             )}
             <button
               type="button"
@@ -1661,93 +1636,78 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
         {/* Body */}
         <div className="p-5 overflow-y-auto space-y-5">
           {!isAuthenticated ? (
-            authStatus?.mode === 'unclaimed' ? (
-              <div className="max-w-sm mx-auto py-8 space-y-4">
-                <div className="flex flex-col items-center text-center space-y-2">
-                  <span className="w-12 h-12 rounded-2xl bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center text-[#C8641B] dark:text-[#EE8B42]">
-                    <ShieldCheck className="w-6 h-6" />
-                  </span>
-                  <h3 className="text-lg font-bold text-zinc-900 dark:text-zinc-50">
-                    Set Up + Studio Admin Password
-                  </h3>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-                    Choose an admin password to protect video publishing, permanent deletion, Ad Manager, and SEO settings.
+            <div className="max-w-sm mx-auto py-8 space-y-5">
+              <div className="flex flex-col items-center text-center space-y-2">
+                <span className="w-12 h-12 rounded-2xl bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center text-[#C8641B] dark:text-[#EE8B42]">
+                  <ShieldCheck className="w-6 h-6" />
+                </span>
+                <h3 className="text-lg font-bold text-zinc-900 dark:text-zinc-50">
+                  Admin Sign-In with Google
+                </h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
+                  Sign in with your authorized Google account to manage videos, permanent deletions, Ad Manager, and SEO settings.
+                </p>
+              </div>
+
+              {(authError || (!authLoading && signedInEmail && !adminToken)) && (
+                <div className="text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 rounded-xl px-3.5 py-2.5 text-center space-y-1">
+                  <p>
+                    {authError ||
+                      `"${signedInEmail}" does not have administrator access to + Studio.`}
                   </p>
                 </div>
+              )}
 
-                {authError && (
-                  <p className="text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 rounded-xl px-3 py-2 text-center">
-                    {authError}
-                  </p>
-                )}
-
-                <form onSubmit={handleClaimAdmin} className="space-y-3">
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    value={passwordInput}
-                    onChange={(e) => setPasswordInput(e.target.value)}
-                    placeholder="Create admin password (min 6 chars)"
-                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm focus:outline-none focus:border-[#E07E33]"
-                  />
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    value={confirmPasswordInput}
-                    onChange={(e) => setConfirmPasswordInput(e.target.value)}
-                    placeholder="Confirm admin password"
-                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm focus:outline-none focus:border-[#E07E33]"
-                  />
-                  <button
-                    type="submit"
-                    disabled={authLoading}
-                    className="w-full min-h-[44px] rounded-xl bg-[#E07E33] text-white text-sm font-semibold hover:opacity-95 disabled:opacity-50"
-                  >
-                    {authLoading ? 'Saving...' : 'Create Password & Unlock Studio'}
-                  </button>
-                </form>
-              </div>
-            ) : (
-              <div className="max-w-sm mx-auto py-8 space-y-4">
-                <div className="flex flex-col items-center text-center space-y-2">
-                  <span className="w-12 h-12 rounded-2xl bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center text-[#C8641B] dark:text-[#EE8B42]">
-                    <Lock className="w-6 h-6" />
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  disabled={authLoading}
+                  onClick={() => void handleGoogleSignIn()}
+                  className="w-full min-h-[46px] px-4 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 text-zinc-900 dark:text-zinc-100 text-sm font-semibold inline-flex items-center justify-center gap-2.5 hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-50 transition-colors shadow-xs"
+                >
+                  {authLoading ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-[#E07E33]" />
+                  ) : (
+                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        fill="#4285F4"
+                        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                      />
+                      <path
+                        fill="#EA4335"
+                        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                      />
+                    </svg>
+                  )}
+                  <span>
+                    {authLoading
+                      ? 'Connecting Google Account...'
+                      : signedInEmail
+                      ? 'Switch Google Account'
+                      : 'Sign in with Google'}
                   </span>
-                  <h3 className="text-lg font-bold text-zinc-900 dark:text-zinc-50">
-                    Unlock + Studio
-                  </h3>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-                    Enter your admin password to access video publishing, permanent deletion, Ad Manager analytics, and SEO settings.
-                  </p>
-                </div>
+                </button>
 
-                {authError && (
-                  <p className="text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 rounded-xl px-3 py-2 text-center">
-                    {authError}
-                  </p>
-                )}
-
-                <form onSubmit={handleLogin} className="space-y-3">
-                  <input
-                    type="password"
-                    required
-                    value={passwordInput}
-                    onChange={(e) => setPasswordInput(e.target.value)}
-                    placeholder="Enter admin password"
-                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm focus:outline-none focus:border-[#E07E33]"
-                  />
+                {signedInEmail && (
                   <button
-                    type="submit"
+                    type="button"
                     disabled={authLoading}
-                    className="w-full min-h-[44px] rounded-xl bg-[#E07E33] text-white text-sm font-semibold hover:opacity-95 disabled:opacity-50"
+                    onClick={() => void handleGoogleSignOut()}
+                    className="w-full min-h-[40px] rounded-xl border border-zinc-200 dark:border-zinc-800 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
                   >
-                    {authLoading ? 'Signing in...' : 'Unlock Studio'}
+                    Sign Out ({signedInEmail})
                   </button>
-                </form>
+                )}
               </div>
-            )
+            </div>
           ) : (
             <>
               {/* Top KPI Summary Bar */}
@@ -3428,33 +3388,14 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
                         </div>
                       </form>
 
-                      {authStatus?.mode !== 'env' && (
-                        <form
-                          onSubmit={handleUpdateAdminPassword}
-                          className="pt-4 border-t border-zinc-200 dark:border-zinc-800 flex flex-wrap items-end gap-2.5"
-                        >
-                          <div className="flex-1 min-w-[200px]">
-                            <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
-                              Change Studio Admin Password
-                            </label>
-                            <input
-                              type="password"
-                              minLength={6}
-                              value={newAdminPassword}
-                              onChange={(e) => setNewAdminPassword(e.target.value)}
-                              placeholder="New password (min 6 characters)"
-                              className="w-full min-h-[40px] px-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm"
-                            />
-                          </div>
-                          <button
-                            type="submit"
-                            disabled={updatingPassword || newAdminPassword.trim().length < 6}
-                            className="min-h-[40px] px-4 rounded-xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-semibold disabled:opacity-40"
-                          >
-                            {updatingPassword ? 'Updating...' : 'Update Password'}
-                          </button>
-                        </form>
-                      )}
+                      <div className="pt-4 border-t border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+                        <span>
+                          Authenticated via Google Sign-In
+                          {(authStatus?.email || signedInEmail) ? (
+                            <> as <strong className="text-zinc-800 dark:text-zinc-200">{authStatus?.email || signedInEmail}</strong></>
+                          ) : null}
+                        </span>
+                      </div>
                     </>
                   )}
                 </div>

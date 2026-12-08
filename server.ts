@@ -1,5 +1,11 @@
 import crypto from 'crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import {
+  getApp as getAdminApp,
+  getApps as getAdminApps,
+  initializeApp as initializeAdminApp,
+} from 'firebase-admin/app';
+import { getAuth as getAdminAuth } from 'firebase-admin/auth';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
@@ -57,12 +63,6 @@ interface ShortItem {
 interface CatalogStore {
   videos: VideoItem[];
   shorts: ShortItem[];
-}
-
-interface AdminAuthRecord {
-  salt: string;
-  hash: string;
-  createdAt: string;
 }
 
 type SidebarSlotId = 'left1' | 'left2' | 'right1' | 'right2';
@@ -133,14 +133,33 @@ const DATA_DIR = path.resolve(process.cwd(), 'data');
 const VIEWS_FILE = path.join(DATA_DIR, 'video-views.json');
 const VIDEOS_FILE = path.join(DATA_DIR, 'videos.json');
 const CATALOG_FILE = path.join(DATA_DIR, 'catalog.json');
-const ADMIN_AUTH_FILE = path.join(DATA_DIR, 'admin-auth.json');
 const ADS_CONFIG_FILE = path.join(DATA_DIR, 'ads-config.json');
 const SITE_SETTINGS_FILE = path.join(DATA_DIR, 'site-settings.json');
 const YOUTUBE_CONFIG_FILE = path.join(DATA_DIR, 'youtube-config.json');
 const CONTACT_MESSAGES_FILE = path.join(DATA_DIR, 'contact-messages.json');
+const FIREBASE_CONFIG_FILE = path.resolve(process.cwd(), 'firebase-applet-config.json');
 
-const SESSION_SECRET =
-  (process.env.ADMIN_SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
+const PRIMARY_ADMIN_EMAIL = 'isabilginctb@gmail.com';
+
+function loadFirebaseProjectId(): string {
+  try {
+    if (!fs.existsSync(FIREBASE_CONFIG_FILE)) return '';
+    const parsed = JSON.parse(fs.readFileSync(FIREBASE_CONFIG_FILE, 'utf8')) as {
+      projectId?: unknown;
+    };
+    const pid = typeof parsed.projectId === 'string' ? parsed.projectId.trim() : '';
+    return pid && pid !== 'remixed-project-id' ? pid : '';
+  } catch {
+    return '';
+  }
+}
+
+const FIREBASE_PROJECT_ID = loadFirebaseProjectId();
+const firebaseAdminApp = FIREBASE_PROJECT_ID
+  ? getAdminApps().length > 0
+    ? getAdminApp()
+    : initializeAdminApp({ projectId: FIREBASE_PROJECT_ID })
+  : null;
 
 const YT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
@@ -794,130 +813,66 @@ function deleteVideoFromStore(rawId: unknown): {
   };
 }
 
-// --- Admin Authentication (env passcode OR claimed scrypt hash + HMAC Bearer token) ---
-function readClaimedAdmin(): AdminAuthRecord | null {
-  try {
-    if (!fs.existsSync(ADMIN_AUTH_FILE)) return null;
-    const raw = fs.readFileSync(ADMIN_AUTH_FILE, 'utf8');
-    const parsed = JSON.parse(raw) as Partial<AdminAuthRecord>;
-    if (typeof parsed.salt === 'string' && typeof parsed.hash === 'string' && parsed.hash.length > 0) {
-      return {
-        salt: parsed.salt,
-        hash: parsed.hash,
-        createdAt: typeof parsed.createdAt === 'string' ? parsed.createdAt : new Date().toISOString(),
-      };
+// --- Admin Authentication (Firebase Google Sign-In ID Token Verification) ---
+function getAllowedAdminEmails(): Set<string> {
+  const allowed = new Set<string>([PRIMARY_ADMIN_EMAIL.toLowerCase()]);
+  const extra = (process.env.ADMIN_EMAILS || '').trim();
+  if (extra) {
+    for (const entry of extra.split(',')) {
+      const clean = entry.trim().toLowerCase();
+      if (clean) allowed.add(clean);
     }
-  } catch {
-    // ignore
   }
-  return null;
+  return allowed;
 }
 
-function getAuthMode(): 'env' | 'claimed' | 'unclaimed' {
-  if ((process.env.ADMIN_PASSCODE || '').trim().length > 0) {
-    return 'env';
+interface VerifiedAdminCaller {
+  authenticated: boolean;
+  authorized: boolean;
+  uid: string | null;
+  email: string | null;
+}
+
+async function verifyAdminRequest(authHeader: string | undefined): Promise<VerifiedAdminCaller> {
+  if (!firebaseAdminApp || !authHeader || !authHeader.startsWith('Bearer ')) {
+    return { authenticated: false, authorized: false, uid: null, email: null };
   }
-  if (readClaimedAdmin()) {
-    return 'claimed';
-  }
-  return 'unclaimed';
-}
-
-function timingSafeEqualStr(a: string, b: string): boolean {
-  const hashA = crypto.createHash('sha256').update(a).digest();
-  const hashB = crypto.createHash('sha256').update(b).digest();
-  return crypto.timingSafeEqual(hashA, hashB);
-}
-
-function hashPasswordScrypt(password: string, saltHex: string): string {
-  return crypto.scryptSync(password, saltHex, 64).toString('hex');
-}
-
-function verifyAdminPassword(candidate: string): boolean {
-  const envPass = (process.env.ADMIN_PASSCODE || '').trim();
-  if (envPass.length > 0) {
-    return timingSafeEqualStr(candidate, envPass);
-  }
-  const record = readClaimedAdmin();
-  if (!record) return false;
-  const computed = hashPasswordScrypt(candidate, record.salt);
-  const computedBuf = Buffer.from(computed, 'hex');
-  const storedBuf = Buffer.from(record.hash, 'hex');
-  if (computedBuf.length !== storedBuf.length) return false;
-  return crypto.timingSafeEqual(computedBuf, storedBuf);
-}
-
-const loginFailuresByIp = new Map<string, { count: number; resetAt: number }>();
-
-function isLoginRateLimited(ip: string): boolean {
-  const entry = loginFailuresByIp.get(ip);
-  if (!entry) return false;
-  if (Date.now() > entry.resetAt) {
-    loginFailuresByIp.delete(ip);
-    return false;
-  }
-  return entry.count >= 12;
-}
-
-function recordLoginFailure(ip: string) {
-  const now = Date.now();
-  const entry = loginFailuresByIp.get(ip);
-  if (!entry || now > entry.resetAt) {
-    loginFailuresByIp.set(ip, { count: 1, resetAt: now + 5 * 60 * 1000 });
-  } else {
-    entry.count += 1;
-  }
-}
-
-function clearLoginFailures(ip: string) {
-  loginFailuresByIp.delete(ip);
-}
-
-function signAdminToken(): string {
-  const payload = Buffer.from(
-    JSON.stringify({
-      role: 'admin',
-      exp: Date.now() + 24 * 60 * 60 * 1000,
-    }),
-    'utf8'
-  ).toString('base64url');
-  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
-  return `${payload}.${sig}`;
-}
-
-function verifyAdminToken(authHeader: string | undefined): boolean {
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
   const token = authHeader.slice(7).trim();
-  const dot = token.indexOf('.');
-  if (dot <= 0) return false;
-  const payloadB64 = token.slice(0, dot);
-  const sigB64 = token.slice(dot + 1);
-  if (!payloadB64 || !sigB64) return false;
-
-  const expectedSig = crypto
-    .createHmac('sha256', SESSION_SECRET)
-    .update(payloadB64)
-    .digest('base64url');
-  if (sigB64.length !== expectedSig.length) return false;
-  if (!crypto.timingSafeEqual(Buffer.from(sigB64), Buffer.from(expectedSig))) return false;
-
+  if (!token) {
+    return { authenticated: false, authorized: false, uid: null, email: null };
+  }
   try {
-    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
-      role?: string;
-      exp?: number;
+    const decoded = await getAdminAuth(firebaseAdminApp).verifyIdToken(token);
+    const email = typeof decoded.email === 'string' ? decoded.email.trim() : '';
+    const emailVerified = decoded.email_verified === true;
+    const allowed = getAllowedAdminEmails();
+    const authorized = Boolean(email && emailVerified && allowed.has(email.toLowerCase()));
+    return {
+      authenticated: true,
+      authorized,
+      uid: decoded.uid || null,
+      email: email || null,
     };
-    return parsed.role === 'admin' && typeof parsed.exp === 'number' && parsed.exp > Date.now();
   } catch {
-    return false;
+    return { authenticated: false, authorized: false, uid: null, email: null };
   }
 }
 
-function requireAdmin(req: Request, res: Response, next: NextFunction) {
-  if (!verifyAdminToken(req.headers.authorization)) {
+async function requireAdmin(req: Request, res: Response, next: NextFunction) {
+  try {
+    const caller = await verifyAdminRequest(req.headers.authorization);
+    if (!caller.authorized) {
+      res.status(caller.authenticated ? 403 : 401).json({
+        error: caller.authenticated
+          ? 'Forbidden: this Google account is not authorized as an administrator'
+          : 'Unauthorized',
+      });
+      return;
+    }
+    next();
+  } catch {
     res.status(401).json({ error: 'Unauthorized' });
-    return;
   }
-  next();
 }
 
 // --- Text & Category Helpers ---
@@ -3124,89 +3079,15 @@ async function startServer() {
     });
   });
 
-  // --- Admin Studio Auth Routes ---
-  app.get('/api/admin/status', (req, res) => {
+  // --- Admin Studio Google Auth Status Route ---
+  app.get('/api/admin/status', async (req, res) => {
+    const caller = await verifyAdminRequest(req.headers.authorization);
     res.json({
-      mode: getAuthMode(),
-      authenticated: verifyAdminToken(req.headers.authorization),
+      mode: 'google',
+      authenticated: caller.authenticated,
+      authorized: caller.authorized,
+      email: caller.email,
     });
-  });
-
-  app.post('/api/admin/claim', (req, res) => {
-    if (getAuthMode() !== 'unclaimed') {
-      res.status(409).json({ error: 'Admin password is already configured.' });
-      return;
-    }
-    const newPassword = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
-    if (newPassword.length < 6 || newPassword.length > 128) {
-      res.status(400).json({ error: 'Password must be between 6 and 128 characters.' });
-      return;
-    }
-    const salt = crypto.randomBytes(16).toString('hex');
-    const hash = hashPasswordScrypt(newPassword, salt);
-    ensureDataDir();
-    const record: AdminAuthRecord = {
-      salt,
-      hash,
-      createdAt: new Date().toISOString(),
-    };
-    try {
-      const fd = fs.openSync(ADMIN_AUTH_FILE, 'wx', 0o600);
-      try {
-        fs.writeFileSync(fd, JSON.stringify(record, null, 2), 'utf8');
-      } finally {
-        fs.closeSync(fd);
-      }
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code === 'EEXIST') {
-        res.status(409).json({ error: 'Admin password is already configured.' });
-        return;
-      }
-      res.status(500).json({ error: 'Could not save admin password.' });
-      return;
-    }
-    res.json({ token: signAdminToken(), mode: 'claimed' });
-  });
-
-  app.post('/api/admin/login', (req, res) => {
-    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
-    if (isLoginRateLimited(clientIp)) {
-      res.status(429).json({ error: 'Too many failed attempts. Please wait a few minutes.' });
-      return;
-    }
-    if (getAuthMode() === 'unclaimed') {
-      res.status(409).json({ error: 'Admin password has not been set up yet.' });
-      return;
-    }
-    const password = typeof req.body?.password === 'string' ? req.body.password : '';
-    if (!password || !verifyAdminPassword(password)) {
-      recordLoginFailure(clientIp);
-      res.status(401).json({ error: 'Invalid admin password' });
-      return;
-    }
-    clearLoginFailures(clientIp);
-    res.json({ token: signAdminToken() });
-  });
-
-  app.post('/api/admin/password', requireAdmin, (req, res) => {
-    const newPassword = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
-    if (newPassword.length < 6 || newPassword.length > 128) {
-      res.status(400).json({ error: 'Password must be between 6 and 128 characters' });
-      return;
-    }
-    const salt = crypto.randomBytes(16).toString('hex');
-    const hash = hashPasswordScrypt(newPassword, salt);
-    writeJsonAtomic(ADMIN_AUTH_FILE, {
-      salt,
-      hash,
-      createdAt: new Date().toISOString(),
-    } satisfies AdminAuthRecord);
-    try {
-      fs.chmodSync(ADMIN_AUTH_FILE, 0o600);
-    } catch {
-      // ignore on unsupported fs
-    }
-    res.json({ ok: true });
   });
 
   // --- Protected Video Deletion Routes (persists to data/videos.json) ---

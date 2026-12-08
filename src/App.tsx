@@ -21,6 +21,7 @@ import { SidebarAdBox } from './components/SidebarAdBox';
 import { VideoCard } from './components/VideoCard';
 import { usePersonalization } from './hooks/usePersonalization';
 import { useTheme } from './hooks/useTheme';
+import { auth, onIdTokenChanged, signOutGoogle } from './firebase';
 import { detectVideoPlatform } from './utils/videoPlatform';
 import type {
   AdsConfig,
@@ -151,6 +152,7 @@ export default function App() {
   const [showStudioModal, setShowStudioModal] = useState(false);
   const [adminToken, setAdminTokenState] = useState<string | null>(null);
   const [adminVerified, setAdminVerified] = useState(false);
+  const [adminUserEmail, setAdminUserEmail] = useState<string | null>(null);
   const [adminNotice, setAdminNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(
     null
   );
@@ -175,31 +177,63 @@ export default function App() {
     setAdminVerified(Boolean(nextToken));
   }, []);
 
-  useEffect(() => {
-    if (!adminToken) {
+  const handleSignOutAdmin = useCallback(async () => {
+    try {
+      await signOutGoogle();
+    } catch {
+      // ignore sign-out errors
+    } finally {
+      setAdminTokenState(null);
       setAdminVerified(false);
-      return;
+      setAdminUserEmail(null);
     }
-    let cancelled = false;
-    fetch('/api/admin/status', {
-      headers: { Authorization: `Bearer ${adminToken}` },
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { authenticated?: boolean } | null) => {
-        if (cancelled) return;
-        if (data?.authenticated) {
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = onIdTokenChanged(auth, async (user) => {
+      if (!active) return;
+      if (!user) {
+        setAdminTokenState(null);
+        setAdminVerified(false);
+        setAdminUserEmail(null);
+        return;
+      }
+
+      setAdminUserEmail(user.email || null);
+      try {
+        const token = await user.getIdToken();
+        const res = await fetch('/api/admin/status', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!active) return;
+        const data = (res.ok ? await res.json() : null) as {
+          authenticated?: boolean;
+          authorized?: boolean;
+          email?: string | null;
+        } | null;
+        if (data?.email) {
+          setAdminUserEmail(data.email);
+        }
+        if (data?.authorized) {
+          setAdminTokenState(token);
           setAdminVerified(true);
         } else {
-          setAdminToken(null);
+          setAdminTokenState(null);
+          setAdminVerified(false);
         }
-      })
-      .catch(() => {
-        // keep current state on transient error
-      });
+      } catch {
+        if (!active) return;
+        setAdminTokenState(null);
+        setAdminVerified(false);
+      }
+    });
+
     return () => {
-      cancelled = true;
+      active = false;
+      unsubscribe();
     };
-  }, [adminToken, setAdminToken]);
+  }, []);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const loadMoreSentinelRef = useRef<HTMLDivElement>(null);
@@ -612,15 +646,20 @@ export default function App() {
 
   const handleAdminDeleteVideo = useCallback(
     async (video: VideoItem) => {
-      if (!adminToken || !adminVerified) return;
+      if (!adminVerified) return;
       try {
+        const freshToken = auth.currentUser ? await auth.currentUser.getIdToken() : adminToken;
+        if (!freshToken) {
+          setAdminToken(null);
+          return;
+        }
         const res = await fetch(`/api/videos/${encodeURIComponent(video.id)}`, {
           method: 'DELETE',
-          headers: { Authorization: `Bearer ${adminToken}` },
+          headers: { Authorization: `Bearer ${freshToken}` },
         });
-        if (res.status === 401) {
+        if (res.status === 401 || res.status === 403) {
           setAdminToken(null);
-          setAdminNotice({ kind: 'error', text: 'Admin session expired. Unlock + Studio to delete.' });
+          setAdminNotice({ kind: 'error', text: 'Admin authorization required. Sign in via + Studio.' });
           return;
         }
         if (!res.ok) {
@@ -758,10 +797,10 @@ export default function App() {
             {adminVerified && (
               <button
                 type="button"
-                onClick={() => setAdminToken(null)}
+                onClick={() => void handleSignOutAdmin()}
                 className="min-h-[40px] px-2.5 sm:px-3 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/80 dark:bg-red-950/30 text-red-700 dark:text-red-300 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-red-100/80 dark:hover:bg-red-900/40 transition-colors whitespace-nowrap shrink-0"
-                title="Lock Admin Mode & hide Delete buttons"
-                aria-label="Lock Admin Mode"
+                title="Sign out Admin & hide Delete buttons"
+                aria-label="Sign out Admin"
               >
                 <Lock className="w-3.5 h-3.5" aria-hidden="true" />
                 <span className="hidden sm:inline">Lock Admin</span>
@@ -1161,11 +1200,13 @@ export default function App() {
         </button>
       </nav>
 
-      {/* Password-Protected + Studio Dashboard Modal */}
+      {/* Google-Authenticated + Studio Dashboard Modal */}
       <AdminStudioModal
         open={showStudioModal}
         adminToken={adminToken}
+        signedInEmail={adminUserEmail}
         onSetAdminToken={setAdminToken}
+        onSignOutAdmin={handleSignOutAdmin}
         onClose={() => setShowStudioModal(false)}
         onNavigateSlug={(slug) => navigateToSlug(slug)}
         onConfigUpdated={() => {

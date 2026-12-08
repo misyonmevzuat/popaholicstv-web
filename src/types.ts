@@ -92,8 +92,10 @@ export interface NotificationSettings {
 }
 
 export interface AdminAuthStatus {
-  mode: 'env' | 'claimed' | 'unclaimed';
+  mode: 'google';
   authenticated: boolean;
+  authorized: boolean;
+  email: string | null;
 }
 
 export interface YouTubeCandidateItem {
