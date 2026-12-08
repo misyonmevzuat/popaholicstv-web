@@ -131,18 +131,13 @@ interface CandidateItem {
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const VIEWS_FILE = path.join(DATA_DIR, 'video-views.json');
+const VIDEOS_FILE = path.join(DATA_DIR, 'videos.json');
 const CATALOG_FILE = path.join(DATA_DIR, 'catalog.json');
 const ADMIN_AUTH_FILE = path.join(DATA_DIR, 'admin-auth.json');
 const ADS_CONFIG_FILE = path.join(DATA_DIR, 'ads-config.json');
 const SITE_SETTINGS_FILE = path.join(DATA_DIR, 'site-settings.json');
 const YOUTUBE_CONFIG_FILE = path.join(DATA_DIR, 'youtube-config.json');
 const CONTACT_MESSAGES_FILE = path.join(DATA_DIR, 'contact-messages.json');
-
-const DEFAULT_ADMIN_AUTH: AdminAuthRecord = {
-  salt: '8b1e34288a3beb81944439a4ccec079a',
-  hash: '3e691e8bf59dadaa5f6c2151a0ffe2cedb5011c32999a547bc49a96486299baeab2522e7049ea84abc1017af33c9707e3dc6d6e6f5d6e21ac0815bc6deffa214',
-  createdAt: '2026-01-01T00:00:00.000Z',
-};
 
 const SESSION_SECRET =
   (process.env.ADMIN_SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
@@ -709,46 +704,97 @@ function normalizeCatalogSlugs(videos: VideoItem[]): { videos: VideoItem[]; chan
 }
 
 function loadCatalog() {
+  let rawVideos: VideoItem[] | null = null;
+  let shorts: ShortItem[] | null = null;
+  let needsVideosSync = false;
+
   try {
     if (fs.existsSync(CATALOG_FILE)) {
       const raw = fs.readFileSync(CATALOG_FILE, 'utf8');
       const parsed = JSON.parse(raw) as Partial<CatalogStore>;
-      const rawVideos = Array.isArray(parsed.videos) ? (parsed.videos as VideoItem[]) : [];
-      const shorts = Array.isArray(parsed.shorts) ? parsed.shorts : [];
-      const { videos, changed } = normalizeCatalogSlugs(rawVideos);
-      catalogStore = { videos, shorts };
-      if (changed) {
-        try {
-          writeJsonAtomic(CATALOG_FILE, catalogStore);
-        } catch {
-          // ignore
-        }
+      if (Array.isArray(parsed.shorts)) {
+        shorts = parsed.shorts;
       }
-      return;
+      if (!fs.existsSync(VIDEOS_FILE) && Array.isArray(parsed.videos)) {
+        rawVideos = parsed.videos as VideoItem[];
+        needsVideosSync = true;
+      }
     }
   } catch {
-    // fallback to starter seed below
+    // ignore catalog read errors and inspect videos.json / starter fallback
   }
 
-  const starterWithSlugs = normalizeCatalogSlugs(
-    STARTER_VIDEOS.map((v) => ({ ...v, slug: slugifyText(v.title, `video-${v.youtubeId.toLowerCase()}`) }))
-  ).videos;
-  catalogStore = {
-    videos: starterWithSlugs,
-    shorts: [...STARTER_SHORTS],
-  };
   try {
-    writeJsonAtomic(CATALOG_FILE, catalogStore);
+    if (fs.existsSync(VIDEOS_FILE)) {
+      const raw = fs.readFileSync(VIDEOS_FILE, 'utf8');
+      const parsed = JSON.parse(raw) as VideoItem[] | { videos?: VideoItem[] };
+      if (Array.isArray(parsed)) {
+        rawVideos = parsed;
+      } else if (parsed && Array.isArray(parsed.videos)) {
+        rawVideos = parsed.videos;
+      }
+    }
   } catch {
-    // ignore if readonly
+    // ignore corrupt videos.json
+  }
+
+  if (rawVideos === null) {
+    rawVideos = STARTER_VIDEOS.map((v) => ({
+      ...v,
+      slug: slugifyText(v.title, `video-${v.youtubeId.toLowerCase()}`),
+    }));
+    needsVideosSync = true;
+  }
+
+  const finalShorts = shorts ?? [...STARTER_SHORTS];
+  const { videos, changed } = normalizeCatalogSlugs(rawVideos);
+  catalogStore = { videos, shorts: finalShorts };
+
+  if (needsVideosSync || changed) {
+    try {
+      saveCatalog();
+    } catch {
+      // ignore if readonly
+    }
   }
 }
 
 function saveCatalog() {
+  writeJsonAtomic(VIDEOS_FILE, catalogStore.videos);
   writeJsonAtomic(CATALOG_FILE, catalogStore);
 }
 
-// --- Admin Authentication (env passcode OR claimed file OR default scrypt hash + HMAC Bearer token) ---
+function deleteVideoFromStore(rawId: unknown): {
+  valid: boolean;
+  deleted: boolean;
+  deletedId: string;
+  totalVideos: number;
+} {
+  const targetId = typeof rawId === 'string' ? rawId.trim() : '';
+  if (!targetId || targetId.length > 160) {
+    return { valid: false, deleted: false, deletedId: '', totalVideos: catalogStore.videos.length };
+  }
+  const beforeCount = catalogStore.videos.length;
+  const remaining = catalogStore.videos.filter(
+    (v) => v.id !== targetId && v.youtubeId !== targetId
+  );
+  const deleted = remaining.length < beforeCount;
+  if (deleted) {
+    catalogStore = {
+      ...catalogStore,
+      videos: remaining,
+    };
+    saveCatalog();
+  }
+  return {
+    valid: true,
+    deleted,
+    deletedId: targetId,
+    totalVideos: catalogStore.videos.length,
+  };
+}
+
+// --- Admin Authentication (env passcode OR claimed scrypt hash + HMAC Bearer token) ---
 function readClaimedAdmin(): AdminAuthRecord | null {
   try {
     if (!fs.existsSync(ADMIN_AUTH_FILE)) return null;
@@ -767,14 +813,14 @@ function readClaimedAdmin(): AdminAuthRecord | null {
   return null;
 }
 
-function getAuthMode(): 'env' | 'claimed' | 'default' {
+function getAuthMode(): 'env' | 'claimed' | 'unclaimed' {
   if ((process.env.ADMIN_PASSCODE || '').trim().length > 0) {
     return 'env';
   }
   if (readClaimedAdmin()) {
     return 'claimed';
   }
-  return 'default';
+  return 'unclaimed';
 }
 
 function timingSafeEqualStr(a: string, b: string): boolean {
@@ -792,9 +838,39 @@ function verifyAdminPassword(candidate: string): boolean {
   if (envPass.length > 0) {
     return timingSafeEqualStr(candidate, envPass);
   }
-  const record = readClaimedAdmin() || DEFAULT_ADMIN_AUTH;
+  const record = readClaimedAdmin();
+  if (!record) return false;
   const computed = hashPasswordScrypt(candidate, record.salt);
-  return crypto.timingSafeEqual(Buffer.from(computed, 'hex'), Buffer.from(record.hash, 'hex'));
+  const computedBuf = Buffer.from(computed, 'hex');
+  const storedBuf = Buffer.from(record.hash, 'hex');
+  if (computedBuf.length !== storedBuf.length) return false;
+  return crypto.timingSafeEqual(computedBuf, storedBuf);
+}
+
+const loginFailuresByIp = new Map<string, { count: number; resetAt: number }>();
+
+function isLoginRateLimited(ip: string): boolean {
+  const entry = loginFailuresByIp.get(ip);
+  if (!entry) return false;
+  if (Date.now() > entry.resetAt) {
+    loginFailuresByIp.delete(ip);
+    return false;
+  }
+  return entry.count >= 12;
+}
+
+function recordLoginFailure(ip: string) {
+  const now = Date.now();
+  const entry = loginFailuresByIp.get(ip);
+  if (!entry || now > entry.resetAt) {
+    loginFailuresByIp.set(ip, { count: 1, resetAt: now + 5 * 60 * 1000 });
+  } else {
+    entry.count += 1;
+  }
+}
+
+function clearLoginFailures(ip: string) {
+  loginFailuresByIp.delete(ip);
 }
 
 function signAdminToken(): string {
@@ -3056,12 +3132,59 @@ async function startServer() {
     });
   });
 
+  app.post('/api/admin/claim', (req, res) => {
+    if (getAuthMode() !== 'unclaimed') {
+      res.status(409).json({ error: 'Admin password is already configured.' });
+      return;
+    }
+    const newPassword = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+    if (newPassword.length < 6 || newPassword.length > 128) {
+      res.status(400).json({ error: 'Password must be between 6 and 128 characters.' });
+      return;
+    }
+    const salt = crypto.randomBytes(16).toString('hex');
+    const hash = hashPasswordScrypt(newPassword, salt);
+    ensureDataDir();
+    const record: AdminAuthRecord = {
+      salt,
+      hash,
+      createdAt: new Date().toISOString(),
+    };
+    try {
+      const fd = fs.openSync(ADMIN_AUTH_FILE, 'wx', 0o600);
+      try {
+        fs.writeFileSync(fd, JSON.stringify(record, null, 2), 'utf8');
+      } finally {
+        fs.closeSync(fd);
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'EEXIST') {
+        res.status(409).json({ error: 'Admin password is already configured.' });
+        return;
+      }
+      res.status(500).json({ error: 'Could not save admin password.' });
+      return;
+    }
+    res.json({ token: signAdminToken(), mode: 'claimed' });
+  });
+
   app.post('/api/admin/login', (req, res) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (isLoginRateLimited(clientIp)) {
+      res.status(429).json({ error: 'Too many failed attempts. Please wait a few minutes.' });
+      return;
+    }
+    if (getAuthMode() === 'unclaimed') {
+      res.status(409).json({ error: 'Admin password has not been set up yet.' });
+      return;
+    }
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     if (!password || !verifyAdminPassword(password)) {
+      recordLoginFailure(clientIp);
       res.status(401).json({ error: 'Invalid admin password' });
       return;
     }
+    clearLoginFailures(clientIp);
     res.json({ token: signAdminToken() });
   });
 
@@ -3078,7 +3201,47 @@ async function startServer() {
       hash,
       createdAt: new Date().toISOString(),
     } satisfies AdminAuthRecord);
+    try {
+      fs.chmodSync(ADMIN_AUTH_FILE, 0o600);
+    } catch {
+      // ignore on unsupported fs
+    }
     res.json({ ok: true });
+  });
+
+  // --- Protected Video Deletion Routes (persists to data/videos.json) ---
+  app.delete('/api/videos/:id', requireAdmin, (req, res) => {
+    const result = deleteVideoFromStore(req.params.id);
+    if (!result.valid) {
+      res.status(400).json({ error: 'Invalid video id' });
+      return;
+    }
+    if (!result.deleted) {
+      res.status(404).json({ error: 'Video not found' });
+      return;
+    }
+    res.json({
+      ok: true,
+      deletedId: result.deletedId,
+      totalVideos: result.totalVideos,
+    });
+  });
+
+  app.post('/api/videos/delete', requireAdmin, (req, res) => {
+    const result = deleteVideoFromStore(req.body?.id);
+    if (!result.valid) {
+      res.status(400).json({ error: 'Invalid video id' });
+      return;
+    }
+    if (!result.deleted) {
+      res.status(404).json({ error: 'Video not found' });
+      return;
+    }
+    res.json({
+      ok: true,
+      deletedId: result.deletedId,
+      totalVideos: result.totalVideos,
+    });
   });
 
   // --- Admin Studio Protected YouTube Fetch & Catalog Routes ---
@@ -3534,20 +3697,33 @@ async function startServer() {
     const kind = req.params.kind;
     const targetId = String(req.params.id || '').trim();
     if (kind === 'video') {
-      catalogStore = {
-        ...catalogStore,
-        videos: catalogStore.videos.filter((v) => v.id !== targetId && v.youtubeId !== targetId),
-      };
+      const result = deleteVideoFromStore(targetId);
+      if (!result.valid) {
+        res.status(400).json({ error: 'Invalid video id' });
+        return;
+      }
+      if (!result.deleted) {
+        res.status(404).json({ error: 'Video not found' });
+        return;
+      }
     } else if (kind === 'short') {
+      const before = catalogStore.shorts.length;
+      const nextShorts = catalogStore.shorts.filter(
+        (s) => s.id !== targetId && s.youtubeId !== targetId
+      );
+      if (nextShorts.length === before) {
+        res.status(404).json({ error: 'Short not found' });
+        return;
+      }
       catalogStore = {
         ...catalogStore,
-        shorts: catalogStore.shorts.filter((s) => s.id !== targetId && s.youtubeId !== targetId),
+        shorts: nextShorts,
       };
+      saveCatalog();
     } else {
       res.status(400).json({ error: 'Invalid catalog type' });
       return;
     }
-    saveCatalog();
     res.json({
       totalVideos: catalogStore.videos.length,
       totalShorts: catalogStore.shorts.length,

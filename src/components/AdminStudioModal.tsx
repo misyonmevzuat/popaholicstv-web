@@ -173,6 +173,7 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
   const [authStatus, setAuthStatus] = useState<AdminAuthStatus | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
   const [passwordInput, setPasswordInput] = useState('');
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<StudioTab>('add-video');
@@ -471,9 +472,45 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
       }
       onSetAdminToken(data.token);
       setPasswordInput('');
-      setAuthStatus((prev) => ({ mode: prev?.mode || 'default', authenticated: true }));
+      setAuthStatus((prev) => ({ mode: prev?.mode || 'claimed', authenticated: true }));
     } catch {
       setAuthError('Connection error while signing in.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleClaimAdmin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    const trimmed = passwordInput.trim();
+    if (trimmed.length < 6) {
+      setAuthError('Password must be at least 6 characters.');
+      return;
+    }
+    if (trimmed !== confirmPasswordInput.trim()) {
+      setAuthError('Passwords do not match.');
+      return;
+    }
+    setAuthLoading(true);
+    try {
+      const res = await fetch('/api/admin/claim', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: trimmed }),
+      });
+      const data = (await res.json()) as { token?: string; error?: string };
+      if (!res.ok || !data.token) {
+        setAuthError(data.error || 'Could not create admin password.');
+        void checkAuthStatus();
+        return;
+      }
+      onSetAdminToken(data.token);
+      setPasswordInput('');
+      setConfirmPasswordInput('');
+      setAuthStatus({ mode: 'claimed', authenticated: true });
+    } catch {
+      setAuthError('Connection error while setting admin password.');
     } finally {
       setAuthLoading(false);
     }
@@ -926,21 +963,35 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
 
   const handleDeleteItem = async (kind: 'video' | 'short', id: string) => {
     if (!adminToken) return;
+    setErrorBanner(null);
     try {
-      const res = await fetch(`/api/admin/catalog/${kind}/${encodeURIComponent(id)}`, {
+      const url =
+        kind === 'video'
+          ? `/api/videos/${encodeURIComponent(id)}`
+          : `/api/admin/catalog/short/${encodeURIComponent(id)}`;
+      const res = await fetch(url, {
         method: 'DELETE',
         headers: authHeaders,
       });
-      if (res.ok) {
-        if (kind === 'video') {
-          setLibVideos((prev) => prev.filter((v) => v.id !== id));
-        } else {
-          setLibShorts((prev) => prev.filter((s) => s.id !== id));
-        }
-        onCatalogUpdated();
+      if (res.status === 401) {
+        onSetAdminToken(null);
+        return;
       }
+      if (!res.ok) {
+        const errData = (await res.json().catch(() => null)) as { error?: string } | null;
+        setErrorBanner(errData?.error || 'Could not delete item.');
+        return;
+      }
+      if (kind === 'video') {
+        setLibVideos((prev) => prev.filter((v) => v.id !== id));
+        setStatusBanner('Video permanently deleted from server.');
+      } else {
+        setLibShorts((prev) => prev.filter((s) => s.id !== id));
+        setStatusBanner('Short permanently deleted from server.');
+      }
+      onCatalogUpdated();
     } catch {
-      // ignore
+      setErrorBanner('Network error while deleting item.');
     }
   };
 
@@ -1610,43 +1661,93 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
         {/* Body */}
         <div className="p-5 overflow-y-auto space-y-5">
           {!isAuthenticated ? (
-            <div className="max-w-sm mx-auto py-8 space-y-4">
-              <div className="flex flex-col items-center text-center space-y-2">
-                <span className="w-12 h-12 rounded-2xl bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center text-[#C8641B] dark:text-[#EE8B42]">
-                  <Lock className="w-6 h-6" />
-                </span>
-                <h3 className="text-lg font-bold text-zinc-900 dark:text-zinc-50">
-                  Unlock + Studio
-                </h3>
-                <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-                  Enter your admin password to access video publishing, Ad Manager analytics, WordPress import, and SEO settings.
-                </p>
+            authStatus?.mode === 'unclaimed' ? (
+              <div className="max-w-sm mx-auto py-8 space-y-4">
+                <div className="flex flex-col items-center text-center space-y-2">
+                  <span className="w-12 h-12 rounded-2xl bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center text-[#C8641B] dark:text-[#EE8B42]">
+                    <ShieldCheck className="w-6 h-6" />
+                  </span>
+                  <h3 className="text-lg font-bold text-zinc-900 dark:text-zinc-50">
+                    Set Up + Studio Admin Password
+                  </h3>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
+                    Choose an admin password to protect video publishing, permanent deletion, Ad Manager, and SEO settings.
+                  </p>
+                </div>
+
+                {authError && (
+                  <p className="text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 rounded-xl px-3 py-2 text-center">
+                    {authError}
+                  </p>
+                )}
+
+                <form onSubmit={handleClaimAdmin} className="space-y-3">
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={passwordInput}
+                    onChange={(e) => setPasswordInput(e.target.value)}
+                    placeholder="Create admin password (min 6 chars)"
+                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm focus:outline-none focus:border-[#E07E33]"
+                  />
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={confirmPasswordInput}
+                    onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                    placeholder="Confirm admin password"
+                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm focus:outline-none focus:border-[#E07E33]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={authLoading}
+                    className="w-full min-h-[44px] rounded-xl bg-[#E07E33] text-white text-sm font-semibold hover:opacity-95 disabled:opacity-50"
+                  >
+                    {authLoading ? 'Saving...' : 'Create Password & Unlock Studio'}
+                  </button>
+                </form>
               </div>
+            ) : (
+              <div className="max-w-sm mx-auto py-8 space-y-4">
+                <div className="flex flex-col items-center text-center space-y-2">
+                  <span className="w-12 h-12 rounded-2xl bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center text-[#C8641B] dark:text-[#EE8B42]">
+                    <Lock className="w-6 h-6" />
+                  </span>
+                  <h3 className="text-lg font-bold text-zinc-900 dark:text-zinc-50">
+                    Unlock + Studio
+                  </h3>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
+                    Enter your admin password to access video publishing, permanent deletion, Ad Manager analytics, and SEO settings.
+                  </p>
+                </div>
 
-              {authError && (
-                <p className="text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 rounded-xl px-3 py-2 text-center">
-                  {authError}
-                </p>
-              )}
+                {authError && (
+                  <p className="text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 rounded-xl px-3 py-2 text-center">
+                    {authError}
+                  </p>
+                )}
 
-              <form onSubmit={handleLogin} className="space-y-3">
-                <input
-                  type="password"
-                  required
-                  value={passwordInput}
-                  onChange={(e) => setPasswordInput(e.target.value)}
-                  placeholder="Enter admin password"
-                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm focus:outline-none focus:border-[#E07E33]"
-                />
-                <button
-                  type="submit"
-                  disabled={authLoading}
-                  className="w-full min-h-[44px] rounded-xl bg-[#E07E33] text-white text-sm font-semibold hover:opacity-95 disabled:opacity-50"
-                >
-                  {authLoading ? 'Signing in...' : 'Unlock Studio'}
-                </button>
-              </form>
-            </div>
+                <form onSubmit={handleLogin} className="space-y-3">
+                  <input
+                    type="password"
+                    required
+                    value={passwordInput}
+                    onChange={(e) => setPasswordInput(e.target.value)}
+                    placeholder="Enter admin password"
+                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm focus:outline-none focus:border-[#E07E33]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={authLoading}
+                    className="w-full min-h-[44px] rounded-xl bg-[#E07E33] text-white text-sm font-semibold hover:opacity-95 disabled:opacity-50"
+                  >
+                    {authLoading ? 'Signing in...' : 'Unlock Studio'}
+                  </button>
+                </form>
+              </div>
+            )
           ) : (
             <>
               {/* Top KPI Summary Bar */}

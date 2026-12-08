@@ -5,6 +5,7 @@ import {
   Film,
   Heart,
   Home,
+  Lock,
   Moon,
   Plus,
   Search,
@@ -148,31 +149,30 @@ export default function App() {
   const [siteSettings, setSiteSettings] = useState<SiteSettings>(DEFAULT_SITE_SETTINGS);
 
   const [showStudioModal, setShowStudioModal] = useState(false);
-  const [adminToken, setAdminTokenState] = useState<string | null>(() => {
-    if (typeof window === 'undefined') return null;
-    try {
-      return window.sessionStorage.getItem('popaholics_admin_token');
-    } catch {
-      return null;
-    }
-  });
+  const [adminToken, setAdminTokenState] = useState<string | null>(null);
   const [adminVerified, setAdminVerified] = useState(false);
+  const [adminNotice, setAdminNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(
+    null
+  );
   const [legalModal, setLegalModal] = useState<LegalModalKind>(null);
+
+  useEffect(() => {
+    try {
+      window.sessionStorage.removeItem('popaholics_admin_token');
+    } catch {
+      // ignore storage restrictions
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!adminNotice) return;
+    const timer = window.setTimeout(() => setAdminNotice(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [adminNotice]);
 
   const setAdminToken = useCallback((nextToken: string | null) => {
     setAdminTokenState(nextToken);
     setAdminVerified(Boolean(nextToken));
-    if (typeof window !== 'undefined') {
-      try {
-        if (nextToken) {
-          window.sessionStorage.setItem('popaholics_admin_token', nextToken);
-        } else {
-          window.sessionStorage.removeItem('popaholics_admin_token');
-        }
-      } catch {
-        // ignore storage restrictions
-      }
-    }
   }, []);
 
   useEffect(() => {
@@ -614,15 +614,20 @@ export default function App() {
     async (video: VideoItem) => {
       if (!adminToken || !adminVerified) return;
       try {
-        const res = await fetch(`/api/admin/catalog/video/${encodeURIComponent(video.id)}`, {
+        const res = await fetch(`/api/videos/${encodeURIComponent(video.id)}`, {
           method: 'DELETE',
           headers: { Authorization: `Bearer ${adminToken}` },
         });
         if (res.status === 401) {
           setAdminToken(null);
+          setAdminNotice({ kind: 'error', text: 'Admin session expired. Unlock + Studio to delete.' });
           return;
         }
-        if (!res.ok) return;
+        if (!res.ok) {
+          const data = (await res.json().catch(() => null)) as { error?: string } | null;
+          setAdminNotice({ kind: 'error', text: data?.error || 'Could not delete video from server.' });
+          return;
+        }
 
         if (playingVideoId === video.id) {
           setPlayingVideoId(null);
@@ -630,11 +635,12 @@ export default function App() {
         setVideos((prev) => prev.filter((v) => v.id !== video.id));
         setSlugRelated((prev) => prev.filter((v) => v.id !== video.id));
         setTotalItems((prev) => Math.max(0, prev - 1));
+        setAdminNotice({ kind: 'success', text: `Permanently deleted "${video.title}".` });
         if (routeSlug && slugVideo?.id === video.id) {
           navigateToHome('home');
         }
       } catch {
-        // ignore transient network failure
+        setAdminNotice({ kind: 'error', text: 'Network error while deleting video.' });
       }
     },
     [adminToken, adminVerified, navigateToHome, playingVideoId, routeSlug, setAdminToken, slugVideo]
@@ -749,6 +755,19 @@ export default function App() {
               )}
             </button>
 
+            {adminVerified && (
+              <button
+                type="button"
+                onClick={() => setAdminToken(null)}
+                className="min-h-[40px] px-2.5 sm:px-3 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/80 dark:bg-red-950/30 text-red-700 dark:text-red-300 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-red-100/80 dark:hover:bg-red-900/40 transition-colors whitespace-nowrap shrink-0"
+                title="Lock Admin Mode & hide Delete buttons"
+                aria-label="Lock Admin Mode"
+              >
+                <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">Lock Admin</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setShowStudioModal(true)}
@@ -761,6 +780,20 @@ export default function App() {
           </div>
         </div>
       </header>
+
+      {adminNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`fixed bottom-16 md:bottom-5 right-4 z-40 max-w-sm rounded-xl px-4 py-2.5 text-xs font-medium shadow-lg border ${
+            adminNotice.kind === 'error'
+              ? 'bg-red-50 dark:bg-red-950/95 border-red-200 dark:border-red-800 text-red-700 dark:text-red-200'
+              : 'bg-emerald-50 dark:bg-emerald-950/95 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-200'
+          }`}
+        >
+          {adminNotice.text}
+        </div>
+      )}
 
       {/* Main Content Container */}
       <main className="flex-1 w-full">

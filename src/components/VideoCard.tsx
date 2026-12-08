@@ -125,6 +125,12 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   }, [isPlaying]);
 
   useEffect(() => {
+    if (!isAdmin) {
+      setConfirmingDelete(false);
+    }
+  }, [isAdmin]);
+
+  useEffect(() => {
     return () => {
       if (confirmTimerRef.current !== null) {
         window.clearTimeout(confirmTimerRef.current);

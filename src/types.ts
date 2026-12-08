@@ -92,7 +92,7 @@ export interface NotificationSettings {
 }
 
 export interface AdminAuthStatus {
-  mode: 'env' | 'claimed' | 'default';
+  mode: 'env' | 'claimed' | 'unclaimed';
   authenticated: boolean;
 }
 
