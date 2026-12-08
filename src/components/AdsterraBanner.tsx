@@ -5,9 +5,7 @@ import type { SidebarSlotId } from '../types';
  * 4 adet 300x250 Adsterra reklam kodu yuvası.
  * Kodu ister doğrudan buraya yapıştırın, ister + Studio -> Ad Manager -> HTML / JS Code sekmesinden kaydedin.
  */
-export const ADSTERRA_SLOT_CODES: Record<SidebarSlotId, string> = {
-  // 1. Kutu Kodu (Left Ad 1 - Top):
-  left1: `<script>
+const DEFAULT_ADSTERRA_300X250 = `<script>
   atOptions = {
     'key' : '9b72a22e96f6ea7148837ae0e5250b93',
     'format' : 'iframe',
@@ -16,13 +14,17 @@ export const ADSTERRA_SLOT_CODES: Record<SidebarSlotId, string> = {
     'params' : {}
   };
 </script>
-<script data-cfasync="false" src="https://bauval.org/22/9b72a22e96f6ea7148837ae0e5250b93"></script>`,
+<script data-cfasync="false" src="https://bauval.org/22/9b72a22e96f6ea7148837ae0e5250b93"></script>`;
+
+export const ADSTERRA_SLOT_CODES: Record<SidebarSlotId, string> = {
+  // 1. Kutu Kodu (Left Ad 1 - Top):
+  left1: DEFAULT_ADSTERRA_300X250,
   // 2. Kutu Kodu (Left Ad 2 - Bottom):
-  left2: ``,
+  left2: DEFAULT_ADSTERRA_300X250,
   // 3. Kutu Kodu (Right Ad 1 - Top):
-  right1: ``,
+  right1: DEFAULT_ADSTERRA_300X250,
   // 4. Kutu Kodu (Right Ad 2 - Bottom):
-  right2: ``,
+  right2: DEFAULT_ADSTERRA_300X250,
 };
 
 interface AdsterraBannerProps {
@@ -44,9 +46,6 @@ function buildAdsterraSrcDoc(rawCode: string): string {
         height: 250px;
         overflow: hidden;
         background: transparent;
-        display: flex;
-        align-items: center;
-        justify-content: center;
       }
     </style>
   </head>
@@ -72,7 +71,7 @@ export const AdsterraBanner: React.FC<AdsterraBannerProps> = ({
       height="250"
       frameBorder="0"
       scrolling="no"
-      sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation"
+      sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation"
       referrerPolicy="no-referrer-when-downgrade"
       style={{ border: 'none', overflow: 'hidden', display: 'block' }}
     />

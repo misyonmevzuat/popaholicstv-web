@@ -80,10 +80,23 @@ export const SidebarAdBox: React.FC<SidebarAdBoxProps> = ({
     >
       {activeHtmlCode.length > 0 ? (
         <div
-          className="w-[300px] h-[250px] overflow-hidden"
+          className="relative w-[300px] h-[250px] overflow-hidden"
           onClick={() => onTrackClick?.(ad.id)}
         >
-          <AdsterraBanner title={ad.label} adCode={activeHtmlCode} />
+          <div className="absolute inset-0 flex flex-col items-center justify-center p-4 text-center select-none pointer-events-none bg-zinc-50/70 dark:bg-[#11151C]">
+            <span className="text-[10px] font-medium uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+              Sponsored
+            </span>
+            <p className="mt-1 text-xs font-semibold text-zinc-500 dark:text-zinc-400">
+              {ad.label}
+            </p>
+            <span className="mt-0.5 font-mono text-[11px] text-zinc-400 dark:text-zinc-500 tabular-nums">
+              300 × 250
+            </span>
+          </div>
+          <div className="relative z-10 w-[300px] h-[250px]">
+            <AdsterraBanner title={ad.label} adCode={activeHtmlCode} />
+          </div>
         </div>
       ) : ad.mode === 'media' && isSafeHttpUrl(ad.mediaUrl) ? (
         safeTarget ? (

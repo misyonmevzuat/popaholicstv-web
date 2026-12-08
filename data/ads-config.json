@@ -15,8 +15,8 @@
     "left2": {
       "id": "left2",
       "label": "Left Ad 2 - Bottom",
-      "mode": "media",
-      "htmlCode": "",
+      "mode": "html",
+      "htmlCode": "<script>\n  atOptions = {\n    'key' : '9b72a22e96f6ea7148837ae0e5250b93',\n    'format' : 'iframe',\n    'height' : 250,\n    'width' : 300,\n    'params' : {}\n  };\n</script>\n<script data-cfasync=\"false\" src=\"https://bauval.org/22/9b72a22e96f6ea7148837ae0e5250b93\"></script>",
       "mediaUrl": "",
       "mediaType": "image",
       "targetUrl": "",
@@ -27,8 +27,8 @@
     "right1": {
       "id": "right1",
       "label": "Right Ad 1 - Top",
-      "mode": "media",
-      "htmlCode": "",
+      "mode": "html",
+      "htmlCode": "<script>\n  atOptions = {\n    'key' : '9b72a22e96f6ea7148837ae0e5250b93',\n    'format' : 'iframe',\n    'height' : 250,\n    'width' : 300,\n    'params' : {}\n  };\n</script>\n<script data-cfasync=\"false\" src=\"https://bauval.org/22/9b72a22e96f6ea7148837ae0e5250b93\"></script>",
       "mediaUrl": "",
       "mediaType": "image",
       "targetUrl": "",
@@ -39,8 +39,8 @@
     "right2": {
       "id": "right2",
       "label": "Right Ad 2 - Bottom",
-      "mode": "media",
-      "htmlCode": "",
+      "mode": "html",
+      "htmlCode": "<script>\n  atOptions = {\n    'key' : '9b72a22e96f6ea7148837ae0e5250b93',\n    'format' : 'iframe',\n    'height' : 250,\n    'width' : 300,\n    'params' : {}\n  };\n</script>\n<script data-cfasync=\"false\" src=\"https://bauval.org/22/9b72a22e96f6ea7148837ae0e5250b93\"></script>",
       "mediaUrl": "",
       "mediaType": "image",
       "targetUrl": "",
