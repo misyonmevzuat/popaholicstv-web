@@ -967,21 +967,21 @@ export default function App() {
   const adInterval = Math.max(1, adsState.inFeedInterval || 4);
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#FAFAFA] dark:bg-[#0C0E12] text-zinc-900 dark:text-zinc-100 transition-colors">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-[#FAFAFA] dark:bg-[#0C0E12] text-zinc-900 dark:text-zinc-100 transition-colors">
       {/* Compact Single-Row Top Bar (58px) */}
-      <header className="sticky top-0 z-30 h-[58px] bg-white/95 dark:bg-[#0C0E12]/95 backdrop-blur-md border-b border-zinc-200/80 dark:border-zinc-800/80">
-        <div className="max-w-[1520px] mx-auto h-full px-4 flex items-center justify-between gap-4">
+      <header className="sticky top-0 z-30 w-full max-w-full overflow-x-clip h-[58px] bg-white/95 dark:bg-[#0C0E12]/95 backdrop-blur-md border-b border-zinc-200/80 dark:border-zinc-800/80">
+        <div className="max-w-[1520px] mx-auto h-full px-2.5 sm:px-4 flex items-center justify-between gap-1.5 sm:gap-4">
           {/* Zone 1: Custom Popaholics TV Logo Banner */}
           <button
             type="button"
             onClick={() => navigateToHome('home')}
-            className="shrink-0 flex items-center rounded-xl bg-[#101018] px-2 py-1 border border-zinc-800/70 hover:opacity-95 transition-opacity focus-visible:outline-2 focus-visible:outline-[#E07E33]"
+            className="min-w-0 shrink flex items-center rounded-lg sm:rounded-xl bg-[#101018] px-1.5 sm:px-2 py-0.5 sm:py-1 border border-zinc-800/70 hover:opacity-95 transition-opacity focus-visible:outline-2 focus-visible:outline-[#E07E33]"
             aria-label="Popaholics TV Home"
           >
             <img
               src="/assets/aistudio/icon_82316362.png"
               alt="Popaholics TV — The Ultimate Acne Community"
-              className="h-8 sm:h-9 w-auto object-contain select-none"
+              className="h-6 sm:h-9 w-auto max-w-[116px] sm:max-w-none object-contain select-none"
             />
           </button>
 
@@ -1047,29 +1047,31 @@ export default function App() {
           </nav>
 
           {/* Zone 3: Contact (mobile), Theme Toggle & + Studio Button */}
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setLegalModal('contact')}
-              className="md:hidden min-h-[38px] px-2.5 flex items-center gap-1 rounded-xl text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/70 transition-colors whitespace-nowrap"
+              className="md:hidden min-h-[36px] px-1.5 sm:px-2 flex items-center gap-1 rounded-lg text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/70 transition-colors whitespace-nowrap shrink-0"
               aria-label="Contact Us"
             >
               <Heart className="w-3 h-3 text-red-500 fill-red-500 shrink-0" aria-hidden="true" />
-              <span>Contact Us</span>
+              <span>
+                Contact<span className="hidden min-[380px]:inline"> Us</span>
+              </span>
               <Heart className="w-3 h-3 text-red-500 fill-red-500 shrink-0" aria-hidden="true" />
             </button>
 
             <button
               type="button"
               onClick={toggleTheme}
-              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/70 transition-colors"
+              className="min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] flex items-center justify-center rounded-xl text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/70 transition-colors shrink-0"
               aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
               title={theme === 'dark' ? 'Light Mode' : 'Dark Mode'}
             >
               {theme === 'dark' ? (
-                <Sun className="w-5 h-5" aria-hidden="true" />
+                <Sun className="w-[18px] h-[18px] sm:w-5 sm:h-5" aria-hidden="true" />
               ) : (
-                <Moon className="w-5 h-5" aria-hidden="true" />
+                <Moon className="w-[18px] h-[18px] sm:w-5 sm:h-5" aria-hidden="true" />
               )}
             </button>
 
@@ -1077,7 +1079,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => void handleSignOutAdmin()}
-                className="min-h-[40px] px-2.5 sm:px-3 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/80 dark:bg-red-950/30 text-red-700 dark:text-red-300 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-red-100/80 dark:hover:bg-red-900/40 transition-colors whitespace-nowrap shrink-0"
+                className="min-h-[36px] sm:min-h-[40px] px-2 sm:px-3 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/80 dark:bg-red-950/30 text-red-700 dark:text-red-300 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-red-100/80 dark:hover:bg-red-900/40 transition-colors whitespace-nowrap shrink-0"
                 title="Sign out Admin & hide Delete buttons"
                 aria-label="Sign out Admin"
               >
@@ -1089,10 +1091,10 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowStudioModal(true)}
-              className="min-h-[40px] px-3.5 rounded-xl bg-[#E07E33] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-95 transition-opacity whitespace-nowrap shrink-0"
+              className="min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-3.5 rounded-xl bg-[#E07E33] text-white text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1 sm:gap-1.5 hover:opacity-95 transition-opacity whitespace-nowrap shrink-0"
               aria-label="Open + Studio Admin Dashboard"
             >
-              <Plus className="w-4 h-4" aria-hidden="true" />
+              <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4" aria-hidden="true" />
               <span>Studio</span>
             </button>
           </div>
@@ -1114,7 +1116,7 @@ export default function App() {
       )}
 
       {/* Main Content Container */}
-      <main className="flex-1 w-full">
+      <main className="flex-1 w-full min-w-0 overflow-x-clip">
         {activeTab === 'shorts' && !routeSlug ? (
           <div className="max-w-[1320px] mx-auto px-3 sm:px-4 pt-3 pb-16 md:pb-6 overflow-hidden">
             <ShortsFeed
@@ -1127,7 +1129,7 @@ export default function App() {
           </div>
         ) : (
           /* Centered Symmetrical 3-Column Layout: 300px + gap + 820px + gap + 300px */
-          <div className="w-full max-w-[1520px] mx-auto px-4 pt-6 pb-8 flex justify-center items-start gap-5 xl:gap-7">
+          <div className="w-full max-w-[1520px] mx-auto px-3 sm:px-4 pt-4 sm:pt-6 pb-8 flex justify-center items-start gap-5 xl:gap-7">
             {/* Left Sidebar: 2 Sticky 300x250 Ad Boxes (hidden below 1280px) */}
             <div className="hidden xl:flex flex-col gap-5 w-[300px] shrink-0 sticky top-[80px] self-start">
               <SidebarAdBox
@@ -1143,7 +1145,7 @@ export default function App() {
             </div>
 
             {/* Center Column: Enlarged Main Video Feed (up to 820px wide) */}
-            <div className="w-full max-w-[820px] xl:flex-1 xl:min-w-[540px] xl:max-w-[820px] space-y-5">
+            <div className="w-full min-w-0 max-w-[820px] xl:flex-1 xl:min-w-[540px] xl:max-w-[820px] space-y-5">
               {routeSlug ? (
                 /* Dedicated Root-Level /{slug}/ Video Page */
                 <div className="space-y-5">
@@ -1169,8 +1171,8 @@ export default function App() {
                       <h1 className="text-lg font-bold text-zinc-900 dark:text-zinc-50">
                         Video Not Found
                       </h1>
-                      <p className="text-sm text-zinc-500 dark:text-zinc-400">
-                        The requested video permalink <span className="font-mono">/{routeSlug}/</span> could not be found.
+                      <p className="text-sm text-zinc-500 dark:text-zinc-400 break-words">
+                        The requested video permalink <span className="font-mono break-all">/{routeSlug}/</span> could not be found.
                       </p>
                       <button
                         type="button"
