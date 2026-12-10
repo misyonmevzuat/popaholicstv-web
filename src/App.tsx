@@ -18,7 +18,6 @@ import { FooterSection, type LegalModalKind } from './components/FooterSection';
 import { InFeedAdSlot } from './components/InFeedAdSlot';
 import { ShortsFeed } from './components/ShortsFeed';
 import { SidebarAdBox } from './components/SidebarAdBox';
-import { SideUpNextRail } from './components/SideUpNextRail';
 import { VideoCard } from './components/VideoCard';
 import { usePersonalization } from './hooks/usePersonalization';
 import { useTheme } from './hooks/useTheme';
@@ -139,7 +138,6 @@ export default function App() {
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [videos, setVideos] = useState<VideoItem[]>([]);
-  const [rightVideos, setRightVideos] = useState<VideoItem[]>([]);
   const [shorts, setShorts] = useState<ShortItem[]>([]);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
@@ -277,6 +275,8 @@ export default function App() {
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const loadMoreSentinelRef = useRef<HTMLDivElement>(null);
+  const feedCardRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const lastKeyNavRef = useRef<{ index: number; at: number } | null>(null);
   const fetchingMoreRef = useRef(false);
   const loadMoreTimerRef = useRef<number | null>(null);
   const lastShortsSeedRef = useRef<number | null>(null);
@@ -469,37 +469,22 @@ export default function App() {
       try {
         const effectiveCategory =
           activeTab === 'for-you' ? 'all' : selectedCategory === 'for-you' ? 'all' : selectedCategory;
-        const effectiveSeed = seedOverride ?? shuffleSeed;
-        const effectiveRightSeed = ((effectiveSeed ^ 0x9e3779b9) >>> 0) || 7919;
-        const mainPerPage = effectiveCategory === 'all' && activeTab !== 'for-you' ? '12' : '16';
-        const rightPerPage = effectiveCategory === 'all' && activeTab !== 'for-you' ? '24' : '28';
 
         const params = new URLSearchParams({
           page: String(targetPage),
-          per_page: mainPerPage,
+          per_page: effectiveCategory === 'all' && activeTab !== 'for-you' ? '12' : '16',
           category: effectiveCategory,
-          seed: String(effectiveSeed),
-        });
-        const rightParams = new URLSearchParams({
-          page: String(targetPage),
-          per_page: rightPerPage,
-          category: effectiveCategory,
-          seed: String(effectiveRightSeed),
+          seed: String(seedOverride ?? shuffleSeed),
         });
         if (debouncedSearch) {
           params.set('search', debouncedSearch);
-          rightParams.set('search', debouncedSearch);
         }
 
-        const [res, rightRes] = await Promise.all([
-          fetch(`/api/videos?${params.toString()}`),
-          fetch(`/api/videos?${rightParams.toString()}`).catch(() => null),
-        ]);
+        const res = await fetch(`/api/videos?${params.toString()}`);
         if (!res.ok) throw new Error('Failed to load videos');
         const data = (await res.json()) as VideosApiResponse;
-        const rightData =
-          rightRes && rightRes.ok ? ((await rightRes.json()) as VideosApiResponse) : null;
         const activeCloud = cloudStateRef.current;
+        const effectiveSeed = seedOverride ?? shuffleSeed;
 
         if (!append) {
           const merged = mergeVideosWithCloud(data.videos, activeCloud, {
@@ -510,36 +495,12 @@ export default function App() {
           });
           setVideos(merged);
           setTotalItems(Math.max(data.totalItems, merged.length));
-
-          if (rightData) {
-            const mergedRight = mergeVideosWithCloud(rightData.videos, activeCloud, {
-              prependCloud: false,
-              category: effectiveCategory,
-              search: debouncedSearch,
-              seed: effectiveRightSeed,
-            });
-            const mainIdSet = new Set(merged.map((v) => v.id));
-            const filteredRight =
-              rightData.totalItems > merged.length + 8
-                ? mergedRight.filter((v) => !mainIdSet.has(v.id))
-                : mergedRight;
-            setRightVideos(filteredRight);
-          } else {
-            setRightVideos([]);
-          }
         } else {
           setVideos((prev) => {
             const mergedChunk = mergeVideosWithCloud(data.videos, activeCloud);
             const existingIds = new Set(prev.map((v) => v.id));
             return [...prev, ...mergedChunk.filter((v) => !existingIds.has(v.id))];
           });
-          if (rightData && rightData.videos.length > 0) {
-            setRightVideos((prev) => {
-              const mergedRightChunk = mergeVideosWithCloud(rightData.videos, activeCloud);
-              const existingRightIds = new Set(prev.map((v) => v.id));
-              return [...prev, ...mergedRightChunk.filter((v) => !existingRightIds.has(v.id))];
-            });
-          }
           setTotalItems(data.totalItems);
         }
         setPage(data.page);
@@ -558,7 +519,6 @@ export default function App() {
               seed: effectiveSeed,
             });
             setVideos(fallbackMerged);
-            setRightVideos(fallbackMerged.slice(1));
             setTotalItems(fallbackMerged.length);
             setTotalPages(1);
           } else {
@@ -579,7 +539,6 @@ export default function App() {
     if (routeSlug || activeTab === 'shorts' || activeTab === 'saved') return;
     const effectiveCategory =
       activeTab === 'for-you' ? 'all' : selectedCategory === 'for-you' ? 'all' : selectedCategory;
-    const effectiveRightSeed = ((shuffleSeed ^ 0x9e3779b9) >>> 0) || 7919;
     setVideos((prev) => {
       if (prev.length === 0 && cloudState.cloudVideos.length === 0) return prev;
       return mergeVideosWithCloud(prev, cloudState, {
@@ -587,15 +546,6 @@ export default function App() {
         category: effectiveCategory,
         search: debouncedSearch,
         seed: shuffleSeed,
-      });
-    });
-    setRightVideos((prev) => {
-      if (prev.length === 0) return prev;
-      return mergeVideosWithCloud(prev, cloudState, {
-        prependCloud: false,
-        category: effectiveCategory,
-        search: debouncedSearch,
-        seed: effectiveRightSeed,
       });
     });
   }, [activeTab, cloudState, debouncedSearch, routeSlug, selectedCategory, shuffleSeed]);
@@ -701,13 +651,6 @@ export default function App() {
             : v
         )
       );
-      setRightVideos((prev) =>
-        prev.map((v) =>
-          v.youtubeId === viewKey || v.id === viewKey
-            ? { ...v, viewCount: (v.viewCount ?? 0) + 1 }
-            : v
-        )
-      );
       setShorts((prev) =>
         prev.map((s) => (s.youtubeId === viewKey ? { ...s, viewCount: (s.viewCount ?? 0) + 1 } : s))
       );
@@ -719,13 +662,6 @@ export default function App() {
         const data = (await res.json()) as { youtubeId: string; viewCount: number };
         if (typeof data.viewCount === 'number') {
           setVideos((prev) =>
-            prev.map((v) =>
-              v.youtubeId === data.youtubeId || v.id === data.youtubeId
-                ? { ...v, viewCount: data.viewCount }
-                : v
-            )
-          );
-          setRightVideos((prev) =>
             prev.map((v) =>
               v.youtubeId === data.youtubeId || v.id === data.youtubeId
                 ? { ...v, viewCount: data.viewCount }
@@ -822,54 +758,88 @@ export default function App() {
 
   const isPersonalizedView = activeTab === 'for-you' || selectedCategory === 'for-you';
 
-  const displayedRightVideos = useMemo(() => {
-    if (activeTab === 'shorts') return [] as VideoItem[];
+  // Keyboard ArrowDown / ArrowUp: step through feed videos one-by-one like Shorts
+  feedCardRefs.current.length = displayedVideos.length;
+  useEffect(() => {
+    if (routeSlug || (activeTab !== 'home' && activeTab !== 'for-you' && activeTab !== 'saved')) {
+      return;
+    }
 
-    if (routeSlug) {
-      const seen = new Set<string>(slugVideo ? [slugVideo.id] : []);
-      const out: VideoItem[] = [];
-      for (const item of [...slugRelated, ...rightVideos, ...videos]) {
-        if (!seen.has(item.id)) {
-          seen.add(item.id);
-          out.push(item);
+    const getCurrentFeedIndex = (): number => {
+      const now = Date.now();
+      if (lastKeyNavRef.current && now - lastKeyNavRef.current.at < 750) {
+        return Math.max(0, Math.min(displayedVideos.length - 1, lastKeyNavRef.current.index));
+      }
+      const targetY = window.innerHeight * 0.42;
+      let bestIdx = 0;
+      let bestDist = Infinity;
+      for (let i = 0; i < displayedVideos.length; i++) {
+        const el = feedCardRefs.current[i];
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        const centerY = rect.top + rect.height / 2;
+        const dist = Math.abs(centerY - targetY);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIdx = i;
         }
-        if (out.length >= 10) break;
       }
-      return out;
-    }
+      return bestIdx;
+    };
 
-    if (activeTab === 'saved') {
-      if (displayedVideos.length <= 4) return [] as VideoItem[];
-      return displayedVideos.slice(Math.ceil(displayedVideos.length / 2));
-    }
-
-    if (rightVideos.length > 0) {
-      return rightVideos;
-    }
-
-    if (displayedVideos.length > 2) {
-      return displayedVideos.slice(1);
-    }
-
-    return [] as VideoItem[];
-  }, [activeTab, displayedVideos, rightVideos, routeSlug, slugRelated, slugVideo, videos]);
-
-  const handleSelectSideVideo = useCallback(
-    (video: VideoItem) => {
-      if (routeSlug) {
-        navigateToSlug(video.slug);
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (showStudioModal || legalModal !== null) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
         return;
       }
-      if (displayedVideos.some((v) => v.id === video.id)) {
-        handlePlayVideo(video);
-        return;
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      if (displayedVideos.length === 0) return;
+
+      e.preventDefault();
+      const currentIdx = getCurrentFeedIndex();
+      const delta = e.key === 'ArrowDown' ? 1 : -1;
+      const nextIdx = Math.max(0, Math.min(displayedVideos.length - 1, currentIdx + delta));
+      lastKeyNavRef.current = { index: nextIdx, at: Date.now() };
+
+      const targetEl = feedCardRefs.current[nextIdx];
+      targetEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+
+      if (playingVideoId !== null && nextIdx !== currentIdx) {
+        const nextVideo = displayedVideos[nextIdx];
+        if (nextVideo) handlePlayVideo(nextVideo);
       }
-      setVideos((prev) => (prev.some((v) => v.id === video.id) ? prev : [video, ...prev]));
-      handlePlayVideo(video);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    },
-    [displayedVideos, handlePlayVideo, navigateToSlug, routeSlug]
-  );
+
+      if (
+        e.key === 'ArrowDown' &&
+        activeTab !== 'saved' &&
+        nextIdx >= displayedVideos.length - 3 &&
+        !loading &&
+        !loadingMore &&
+        page < totalPages
+      ) {
+        void fetchVideos(page + 1, true);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    activeTab,
+    displayedVideos,
+    fetchVideos,
+    handlePlayVideo,
+    legalModal,
+    loading,
+    loadingMore,
+    page,
+    playingVideoId,
+    routeSlug,
+    showStudioModal,
+    totalPages,
+  ]);
 
   const preloadVideoId = useMemo(() => {
     if (routeSlug || activeTab === 'shorts' || displayedVideos.length === 0) return null;
@@ -929,7 +899,6 @@ export default function App() {
         }
       }
       setVideos((prev) => prev.filter((v) => v.id !== videoId));
-      setRightVideos((prev) => prev.filter((v) => v.id !== videoId));
     },
     [displayedVideos, handlePlayVideo, playingVideoId]
   );
@@ -982,7 +951,6 @@ export default function App() {
           setPlayingVideoId(null);
         }
         setVideos((prev) => prev.filter((v) => v.id !== video.id));
-        setRightVideos((prev) => prev.filter((v) => v.id !== video.id));
         setSlugRelated((prev) => prev.filter((v) => v.id !== video.id));
         setTotalItems((prev) => Math.max(0, prev - 1));
         setAdminNotice({ kind: 'success', text: `Permanently deleted "${video.title}" (cloud + server).` });
@@ -1002,7 +970,7 @@ export default function App() {
     <div className="min-h-screen flex flex-col bg-[#FAFAFA] dark:bg-[#0C0E12] text-zinc-900 dark:text-zinc-100 transition-colors">
       {/* Compact Single-Row Top Bar (58px) */}
       <header className="sticky top-0 z-30 h-[58px] bg-white/95 dark:bg-[#0C0E12]/95 backdrop-blur-md border-b border-zinc-200/80 dark:border-zinc-800/80">
-        <div className="max-w-[1920px] mx-auto h-full px-3 sm:px-5 flex items-center justify-between gap-4">
+        <div className="max-w-[1520px] mx-auto h-full px-4 flex items-center justify-between gap-4">
           {/* Zone 1: Custom Popaholics TV Logo Banner */}
           <button
             type="button"
@@ -1158,10 +1126,10 @@ export default function App() {
             />
           </div>
         ) : (
-          /* Full-Width 4-Column Layout: Left Ads | Center Big Feed | Right Scrollable Feed | Right Ads */
-          <div className="w-full max-w-[1920px] mx-auto px-3 sm:px-5 pt-6 pb-8 flex justify-center xl:justify-between items-start gap-2.5 min-[1400px]:gap-3.5 min-[1640px]:gap-5">
-            {/* Far Left Sidebar: 2 Sticky 300x250 Ad Boxes (hidden below 1280px) */}
-            <div className="hidden xl:flex flex-col gap-5 w-[300px] shrink-0 sticky top-[78px] self-start">
+          /* Centered Symmetrical 3-Column Layout: 300px + gap + 820px + gap + 300px */
+          <div className="w-full max-w-[1520px] mx-auto px-4 pt-6 pb-8 flex justify-center items-start gap-5 xl:gap-7">
+            {/* Left Sidebar: 2 Sticky 300x250 Ad Boxes (hidden below 1280px) */}
+            <div className="hidden xl:flex flex-col gap-5 w-[300px] shrink-0 sticky top-[80px] self-start">
               <SidebarAdBox
                 ad={adsState.sidebar.left1}
                 onTrackView={trackAdView}
@@ -1174,8 +1142,8 @@ export default function App() {
               />
             </div>
 
-            {/* Center Column: Main Big Video Feed (scrolls freely up & down) */}
-            <div className="w-full max-w-[660px] xl:flex-1 xl:min-w-[390px] xl:max-w-[680px] space-y-5">
+            {/* Center Column: Enlarged Main Video Feed (up to 820px wide) */}
+            <div className="w-full max-w-[820px] xl:flex-1 xl:min-w-[540px] xl:max-w-[820px] space-y-5">
               {routeSlug ? (
                 /* Dedicated Root-Level /{slug}/ Video Page */
                 <div className="space-y-5">
@@ -1380,23 +1348,29 @@ export default function App() {
                     <div className="flex flex-col gap-5">
                       {displayedVideos.map((video, idx) => (
                         <React.Fragment key={video.id}>
-                          <VideoCard
-                            video={video}
-                            colorIndex={idx}
-                            isPlaying={playingVideoId === video.id}
-                            shouldPreload={preloadVideoId === video.id}
-                            isLiked={likedIds.includes(video.id)}
-                            isSaved={savedVideos.some((v) => v.id === video.id)}
-                            isAdmin={adminVerified}
-                            personalReason={isPersonalizedView ? getPersonalReason(video) : undefined}
-                            onPlay={handlePlayVideo}
-                            onOpenSlug={(v) => navigateToSlug(v.slug)}
-                            onEnded={handleVideoEnded}
-                            onToggleLike={toggleLike}
-                            onToggleSave={toggleSave}
-                            onAdminDelete={adminVerified ? handleAdminDeleteVideo : undefined}
-                            onUnavailable={activeTab === 'saved' ? undefined : handleVideoUnavailable}
-                          />
+                          <div
+                            ref={(el) => {
+                              feedCardRefs.current[idx] = el;
+                            }}
+                          >
+                            <VideoCard
+                              video={video}
+                              colorIndex={idx}
+                              isPlaying={playingVideoId === video.id}
+                              shouldPreload={preloadVideoId === video.id}
+                              isLiked={likedIds.includes(video.id)}
+                              isSaved={savedVideos.some((v) => v.id === video.id)}
+                              isAdmin={adminVerified}
+                              personalReason={isPersonalizedView ? getPersonalReason(video) : undefined}
+                              onPlay={handlePlayVideo}
+                              onOpenSlug={(v) => navigateToSlug(v.slug)}
+                              onEnded={handleVideoEnded}
+                              onToggleLike={toggleLike}
+                              onToggleSave={toggleSave}
+                              onAdminDelete={adminVerified ? handleAdminDeleteVideo : undefined}
+                              onUnavailable={activeTab === 'saved' ? undefined : handleVideoUnavailable}
+                            />
+                          </div>
                           {(idx + 1) % adInterval === 0 && (
                             <InFeedAdSlot
                               slotKey={`feed-${activeTab}-${idx + 1}`}
@@ -1435,19 +1409,8 @@ export default function App() {
               )}
             </div>
 
-            {/* Right Scrollable Video Feed (between Center Video & Right Ads; scrolls and loads more with page) */}
-            <SideUpNextRail
-              title="More Videos"
-              videos={displayedRightVideos}
-              playingVideoId={playingVideoId}
-              loading={loading && !routeSlug}
-              loadingMore={loadingMore}
-              waitingLoadMore={waitingLoadMore}
-              onSelectVideo={handleSelectSideVideo}
-            />
-
-            {/* Far Right Sidebar: 2 Sticky 300x250 Ad Boxes (hidden below 1280px) */}
-            <div className="hidden xl:flex flex-col gap-5 w-[300px] shrink-0 sticky top-[78px] self-start">
+            {/* Right Sidebar: 2 Sticky 300x250 Ad Boxes (hidden below 1280px) */}
+            <div className="hidden xl:flex flex-col gap-5 w-[300px] shrink-0 sticky top-[80px] self-start">
               <SidebarAdBox
                 ad={adsState.sidebar.right1}
                 onTrackView={trackAdView}
