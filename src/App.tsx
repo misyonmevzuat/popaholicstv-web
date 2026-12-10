@@ -34,6 +34,7 @@ import {
   fetchCloudCatalogState,
   isVideoDeletedInCloud,
   markVideoDeletedInCloud,
+  mergeShortsWithCloud,
   mergeVideosWithCloud,
 } from './services/firestoreCatalog';
 import { detectVideoPlatform } from './utils/videoPlatform';
@@ -479,25 +480,31 @@ export default function App() {
         if (!res.ok) throw new Error('Failed to load videos');
         const data = (await res.json()) as VideosApiResponse;
         const activeCloud = cloudStateRef.current;
+        const effectiveSeed = seedOverride ?? shuffleSeed;
 
-        setVideos((prev) => {
-          if (!append) {
-            return mergeVideosWithCloud(data.videos, activeCloud, {
-              prependCloud: true,
-              category: effectiveCategory,
-              search: debouncedSearch,
-            });
-          }
-          const mergedChunk = mergeVideosWithCloud(data.videos, activeCloud);
-          const existingIds = new Set(prev.map((v) => v.id));
-          return [...prev, ...mergedChunk.filter((v) => !existingIds.has(v.id))];
-        });
+        if (!append) {
+          const merged = mergeVideosWithCloud(data.videos, activeCloud, {
+            prependCloud: true,
+            category: effectiveCategory,
+            search: debouncedSearch,
+            seed: effectiveSeed,
+          });
+          setVideos(merged);
+          setTotalItems(Math.max(data.totalItems, merged.length));
+        } else {
+          setVideos((prev) => {
+            const mergedChunk = mergeVideosWithCloud(data.videos, activeCloud);
+            const existingIds = new Set(prev.map((v) => v.id));
+            return [...prev, ...mergedChunk.filter((v) => !existingIds.has(v.id))];
+          });
+          setTotalItems(data.totalItems);
+        }
         setPage(data.page);
         setTotalPages(append && data.videos.length === 0 ? data.page : data.totalPages);
-        setTotalItems(data.totalItems);
       } catch {
         if (!append) {
           const activeCloud = cloudStateRef.current;
+          const effectiveSeed = seedOverride ?? shuffleSeed;
           if (activeCloud.cloudVideos.length > 0) {
             const effectiveCategory =
               activeTab === 'for-you' ? 'all' : selectedCategory === 'for-you' ? 'all' : selectedCategory;
@@ -505,6 +512,7 @@ export default function App() {
               prependCloud: true,
               category: effectiveCategory,
               search: debouncedSearch,
+              seed: effectiveSeed,
             });
             setVideos(fallbackMerged);
             setTotalItems(fallbackMerged.length);
@@ -533,9 +541,10 @@ export default function App() {
         prependCloud: true,
         category: effectiveCategory,
         search: debouncedSearch,
+        seed: shuffleSeed,
       });
     });
-  }, [activeTab, cloudState, debouncedSearch, routeSlug, selectedCategory]);
+  }, [activeTab, cloudState, debouncedSearch, routeSlug, selectedCategory, shuffleSeed]);
 
   useEffect(() => {
     if (!routeSlug && (activeTab === 'home' || activeTab === 'for-you')) {
@@ -579,17 +588,13 @@ export default function App() {
       .then((data) => {
         if (cancelled) return;
         lastShortsSeedRef.current = shuffleSeed;
-        const deleted = cloudStateRef.current.deletedIds;
-        setShorts(
-          (data.shorts || []).filter(
-            (s) =>
-              !deleted.has(s.id) &&
-              !(s.youtubeId && (deleted.has(s.youtubeId) || deleted.has(`yt-${s.youtubeId}`)))
-          )
-        );
+        setShorts(mergeShortsWithCloud(data.shorts || [], cloudStateRef.current, shuffleSeed));
       })
       .catch(() => {
-        // allow retry
+        const cloudOnly = mergeShortsWithCloud([], cloudStateRef.current, shuffleSeed);
+        if (!cancelled && cloudOnly.length > 0) {
+          setShorts(cloudOnly);
+        }
       })
       .finally(() => {
         if (!cancelled) setShortsLoading(false);
@@ -599,6 +604,15 @@ export default function App() {
       cancelled = true;
     };
   }, [activeTab, shorts.length, shuffleSeed]);
+
+  // Re-merge visible shorts when Firestore cloud state loads
+  useEffect(() => {
+    if (activeTab !== 'shorts') return;
+    setShorts((prev) => {
+      if (prev.length === 0 && !cloudState.cloudVideos.some((v) => v.isShort)) return prev;
+      return mergeShortsWithCloud(prev, cloudState, shuffleSeed);
+    });
+  }, [activeTab, cloudState, shuffleSeed]);
 
   const recordServerView = useCallback(
     async (viewKey: string) => {
@@ -1379,14 +1393,7 @@ export default function App() {
               .then((r) => (r.ok ? r.json() : null))
               .then((data: ShortsApiResponse | null) => {
                 if (data?.shorts) {
-                  const deleted = cloudStateRef.current.deletedIds;
-                  setShorts(
-                    data.shorts.filter(
-                      (s) =>
-                        !deleted.has(s.id) &&
-                        !(s.youtubeId && (deleted.has(s.youtubeId) || deleted.has(`yt-${s.youtubeId}`)))
-                    )
-                  );
+                  setShorts(mergeShortsWithCloud(data.shorts, cloudStateRef.current, 0));
                 }
               })
               .catch(() => {});

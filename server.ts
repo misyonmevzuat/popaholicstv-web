@@ -3444,6 +3444,7 @@ async function startServer() {
       addedVideos: newVideos.length,
       addedShorts: newShorts.length,
       videos: newVideos.map(withViewCount),
+      shorts: newShorts.map(withViewCount),
       importedIds: [
         ...newVideos.map((v) => v.youtubeId),
         ...newShorts.map((s) => s.youtubeId),

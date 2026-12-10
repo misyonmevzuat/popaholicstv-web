@@ -2,17 +2,24 @@ import {
   collection,
   deleteDoc,
   doc,
+  documentId,
   getDoc,
   getDocs,
   limit,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   writeBatch,
+  type DocumentData,
+  type Query,
+  type QueryDocumentSnapshot,
+  type QuerySnapshot,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
-import type { VideoCategoryId, VideoItem, VideoPlatform } from '../types';
+import type { ShortItem, VideoCategoryId, VideoItem, VideoPlatform } from '../types';
 
 const VALID_VIDEO_CATEGORIES = new Set<Exclude<VideoCategoryId, 'all' | 'for-you'>>([
   'blackheads',
@@ -191,37 +198,64 @@ function docToVideoItem(data: Record<string, unknown>, docId: string): VideoItem
   };
 }
 
+const CLOUD_PAGE_SIZE = 500;
+const CLOUD_MAX_PAGES = 20;
+
+async function fetchCollectionPaginated(
+  collectionName: string
+): Promise<QueryDocumentSnapshot<DocumentData>[]> {
+  const allDocs: QueryDocumentSnapshot<DocumentData>[] = [];
+  let lastDoc: QueryDocumentSnapshot<DocumentData> | null = null;
+
+  for (let pageIdx = 0; pageIdx < CLOUD_MAX_PAGES; pageIdx++) {
+    const q: Query<DocumentData> = lastDoc
+      ? query(
+          collection(db, collectionName),
+          orderBy(documentId()),
+          startAfter(lastDoc),
+          limit(CLOUD_PAGE_SIZE)
+        )
+      : query(collection(db, collectionName), orderBy(documentId()), limit(CLOUD_PAGE_SIZE));
+    const snap: QuerySnapshot<DocumentData> = await getDocs(q);
+    allDocs.push(...snap.docs);
+    if (snap.docs.length < CLOUD_PAGE_SIZE) break;
+    lastDoc = snap.docs[snap.docs.length - 1];
+  }
+
+  return allDocs;
+}
+
 export async function fetchCloudCatalogState(): Promise<CloudCatalogState> {
-  let cloudSnap;
+  let cloudDocs: QueryDocumentSnapshot<DocumentData>[] = [];
   try {
-    cloudSnap = await getDocs(query(collection(db, 'cloud_videos'), limit(500)));
+    cloudDocs = await fetchCollectionPaginated('cloud_videos');
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'cloud_videos');
   }
 
-  let deletedSnap;
+  let deletedDocs: QueryDocumentSnapshot<DocumentData>[] = [];
   try {
-    deletedSnap = await getDocs(query(collection(db, 'deleted_videos'), limit(1000)));
+    deletedDocs = await fetchCollectionPaginated('deleted_videos');
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'deleted_videos');
   }
 
   const deletedIds = new Set<string>();
-  deletedSnap.forEach((docSnap) => {
+  for (const docSnap of deletedDocs) {
     const data = docSnap.data() as { videoId?: unknown };
     const vid = typeof data.videoId === 'string' && data.videoId ? data.videoId : docSnap.id;
     if (vid) deletedIds.add(vid);
-  });
+  }
 
   const cloudVideos: VideoItem[] = [];
   const cloudVideoIds = new Set<string>();
-  cloudSnap.forEach((docSnap) => {
+  for (const docSnap of cloudDocs) {
     const item = docToVideoItem(docSnap.data() as Record<string, unknown>, docSnap.id);
-    if (!item) return;
-    if (isVideoDeletedInCloud(item, deletedIds)) return;
+    if (!item) continue;
+    if (isVideoDeletedInCloud(item, deletedIds)) continue;
     cloudVideos.push(item);
     cloudVideoIds.add(item.id);
-  });
+  }
 
   cloudVideos.sort((a, b) => {
     if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
@@ -291,22 +325,25 @@ export async function saveCloudVideo(
 
 export async function saveCloudVideosBatch(
   videos: VideoItem[],
-  knownCloudIds?: Set<string>
+  knownCloudIds?: Set<string>,
+  knownDeletedIds?: Set<string>
 ): Promise<number> {
   if (videos.length === 0) return 0;
 
   let existingIds = knownCloudIds;
+  let deletedIds = knownDeletedIds;
   if (!existingIds) {
     try {
       const state = await fetchCloudCatalogState();
       existingIds = state.cloudVideoIds;
+      if (!deletedIds) deletedIds = state.deletedIds;
     } catch {
       existingIds = new Set<string>();
     }
   }
 
   let savedCount = 0;
-  const CHUNK_SIZE = 200;
+  const CHUNK_SIZE = 180;
   for (let i = 0; i < videos.length; i += CHUNK_SIZE) {
     const slice = videos.slice(i, i + CHUNK_SIZE);
     const batch = writeBatch(db);
@@ -327,6 +364,10 @@ export async function saveCloudVideosBatch(
         });
         existingIds.add(fields.id);
       }
+      if (deletedIds?.has(fields.id)) {
+        batch.delete(doc(db, 'deleted_videos', fields.id));
+        deletedIds.delete(fields.id);
+      }
       savedCount++;
     }
     try {
@@ -337,6 +378,28 @@ export async function saveCloudVideosBatch(
   }
 
   return savedCount;
+}
+
+export function shortToCloudVideoItem(short: ShortItem, wpId = Date.now()): VideoItem {
+  const cleanId = short.id || `short-${short.youtubeId}`;
+  return {
+    id: cleanId,
+    wpId,
+    youtubeId: short.youtubeId,
+    platform: 'youtube',
+    embedUrl: `https://www.youtube.com/embed/${short.youtubeId}`,
+    slug: cleanId,
+    title: short.title || `Short ${short.youtubeId}`,
+    category: 'blackheads',
+    categoryLabel: short.categoryLabel || 'Shorts',
+    publishedAt: new Date().toISOString(),
+    sourceUrl: `https://www.youtube.com/shorts/${short.youtubeId}`,
+    thumbnailUrl: short.thumbnailUrl || `https://i.ytimg.com/vi/${short.youtubeId}/hqdefault.jpg`,
+    channelHint: short.channelHint || 'Popaholics TV',
+    tags: [],
+    isShort: true,
+    viewCount: short.viewCount ?? 0,
+  };
 }
 
 export async function markVideoDeletedInCloud(
@@ -426,6 +489,22 @@ export function matchesCloudFilter(
   );
 }
 
+function hashItemWithSeed(id: string, seed: number): number {
+  let h = (seed ^ 0x9e3779b9) >>> 0;
+  for (let i = 0; i < id.length; i++) {
+    h = Math.imul(h ^ id.charCodeAt(i), 2246822519) >>> 0;
+  }
+  h ^= h >>> 15;
+  h = Math.imul(h, 3266489917) >>> 0;
+  h ^= h >>> 16;
+  return h >>> 0;
+}
+
+export function deterministicShuffle<T extends { id: string }>(items: T[], seed: number): T[] {
+  if (!seed || seed <= 0 || items.length <= 1) return items;
+  return [...items].sort((a, b) => hashItemWithSeed(a.id, seed) - hashItemWithSeed(b.id, seed));
+}
+
 export function mergeVideosWithCloud(
   serverVideos: VideoItem[],
   cloudState: CloudCatalogState,
@@ -433,12 +512,13 @@ export function mergeVideosWithCloud(
     prependCloud?: boolean;
     category?: VideoCategoryId;
     search?: string;
+    seed?: number;
   }
 ): VideoItem[] {
   const { cloudVideos, deletedIds } = cloudState;
   const cloudById = new Map<string, VideoItem>();
   for (const cv of cloudVideos) {
-    if (!isVideoDeletedInCloud(cv, deletedIds)) {
+    if (!cv.isShort && !isVideoDeletedInCloud(cv, deletedIds)) {
       cloudById.set(cv.id, cv);
     }
   }
@@ -460,11 +540,14 @@ export function mergeVideosWithCloud(
     }
   }
 
+  const seed = options?.seed ?? 0;
+
   if (options?.prependCloud) {
     const category = options.category ?? 'all';
     const search = options.search ?? '';
     const extraCloud = cloudVideos.filter(
       (cv) =>
+        !cv.isShort &&
         !seen.has(cv.id) &&
         !isVideoDeletedInCloud(cv, deletedIds) &&
         matchesCloudFilter(cv, category, search)
@@ -472,10 +555,49 @@ export function mergeVideosWithCloud(
     const combined = [...extraCloud, ...mergedServer];
     const pinned = combined.filter((v) => v.pinned);
     const regular = combined.filter((v) => !v.pinned);
-    return [...pinned, ...regular];
+    return [...pinned, ...(seed > 0 ? deterministicShuffle(regular, seed) : regular)];
   }
 
   const pinned = mergedServer.filter((v) => v.pinned);
   const regular = mergedServer.filter((v) => !v.pinned);
-  return [...pinned, ...regular];
+  return [...pinned, ...(seed > 0 ? deterministicShuffle(regular, seed) : regular)];
+}
+
+export function mergeShortsWithCloud(
+  serverShorts: ShortItem[],
+  cloudState: CloudCatalogState,
+  seed?: number
+): ShortItem[] {
+  const { cloudVideos, deletedIds } = cloudState;
+  const seenYt = new Set<string>();
+  const merged: ShortItem[] = [];
+
+  for (const cv of cloudVideos) {
+    if (!cv.isShort || isVideoDeletedInCloud(cv, deletedIds)) continue;
+    if (cv.youtubeId && seenYt.has(cv.youtubeId)) continue;
+    if (cv.youtubeId) seenYt.add(cv.youtubeId);
+    merged.push({
+      id: cv.id,
+      youtubeId: cv.youtubeId,
+      title: cv.title,
+      categoryLabel: cv.categoryLabel || 'Shorts',
+      thumbnailUrl: cv.thumbnailUrl,
+      channelHint: cv.channelHint,
+      viewCount: cv.viewCount,
+    });
+  }
+
+  for (const s of serverShorts) {
+    if (
+      deletedIds.has(s.id) ||
+      (s.youtubeId && (deletedIds.has(s.youtubeId) || deletedIds.has(`yt-${s.youtubeId}`)))
+    ) {
+      continue;
+    }
+    if (s.youtubeId && seenYt.has(s.youtubeId)) continue;
+    if (s.youtubeId) seenYt.add(s.youtubeId);
+    merged.push(s);
+  }
+
+  return seed && seed > 0 ? deterministicShuffle(merged, seed) : merged;
 }

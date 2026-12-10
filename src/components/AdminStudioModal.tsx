@@ -46,9 +46,11 @@ import {
   fetchCloudCatalogState,
   markVideoDeletedInCloud,
   markVideosDeletedBatch,
+  mergeShortsWithCloud,
   mergeVideosWithCloud,
   saveCloudVideo,
   saveCloudVideosBatch,
+  shortToCloudVideoItem,
 } from '../services/firestoreCatalog';
 import {
   detectVideoPlatform,
@@ -372,19 +374,11 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
       const mergedVideos = mergeVideosWithCloud(data.videos || [], cloudState, {
         prependCloud: true,
       });
-      const filteredShorts = (data.shorts || []).filter(
-        (s) =>
-          !cloudState.deletedIds.has(s.id) &&
-          !(
-            s.youtubeId &&
-            (cloudState.deletedIds.has(s.youtubeId) ||
-              cloudState.deletedIds.has(`yt-${s.youtubeId}`))
-          )
-      );
+      const mergedShorts = mergeShortsWithCloud(data.shorts || [], cloudState);
       setCloudVideoIds(cloudState.cloudVideoIds);
       setCloudDeletedIds(cloudState.deletedIds);
       setLibVideos(mergedVideos);
-      setLibShorts(filteredShorts);
+      setLibShorts(mergedShorts);
     } catch {
       setErrorBanner('Could not load video library.');
     } finally {
@@ -819,6 +813,7 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
         addedVideos?: number;
         addedShorts?: number;
         videos?: VideoItem[];
+        shorts?: ShortItem[];
         importedIds?: string[];
         totalVideos?: number;
         totalShorts?: number;
@@ -828,11 +823,19 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
         setErrorBanner(data.error || 'Import failed.');
         return;
       }
-      if (data.videos && data.videos.length > 0) {
-        await saveCloudVideosBatch(data.videos, new Set(cloudVideoIds));
+      const cloudBatchItems: VideoItem[] = [
+        ...(data.videos || []),
+        ...(data.shorts || []).map((s) => shortToCloudVideoItem(s)),
+      ];
+      if (cloudBatchItems.length > 0) {
+        await saveCloudVideosBatch(
+          cloudBatchItems,
+          new Set(cloudVideoIds),
+          new Set(cloudDeletedIds)
+        );
         setCloudVideoIds((prev) => {
           const next = new Set(prev);
-          data.videos!.forEach((v) => next.add(v.id));
+          cloudBatchItems.forEach((v) => next.add(v.id));
           return next;
         });
       }
@@ -1226,28 +1229,34 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
     }
   };
 
-  const unsyncedRecentVideos = useMemo(
-    () =>
-      libVideos.filter(
-        (v) => (v.wpId >= 1_000_000_000_000 || Boolean(v.pinned)) && !cloudVideoIds.has(v.id)
-      ),
-    [cloudVideoIds, libVideos]
-  );
+  const unsyncedCloudItems = useMemo(() => {
+    const unsyncedVideos = libVideos.filter(
+      (v) => (v.wpId >= 1_000_000_000_000 || Boolean(v.pinned)) && !cloudVideoIds.has(v.id)
+    );
+    const unsyncedShorts = libShorts
+      .filter((s) => !cloudVideoIds.has(s.id))
+      .map((s) => shortToCloudVideoItem(s));
+    return [...unsyncedVideos, ...unsyncedShorts];
+  }, [cloudVideoIds, libShorts, libVideos]);
 
   const handleSyncRecentVideosToCloud = async () => {
-    if (!adminToken || unsyncedRecentVideos.length === 0) return;
+    if (!adminToken || unsyncedCloudItems.length === 0) return;
     setSyncingCloud(true);
     setErrorBanner(null);
     setStatusBanner(null);
     try {
-      const savedCount = await saveCloudVideosBatch(unsyncedRecentVideos, new Set(cloudVideoIds));
+      const savedCount = await saveCloudVideosBatch(
+        unsyncedCloudItems,
+        new Set(cloudVideoIds),
+        new Set(cloudDeletedIds)
+      );
       setCloudVideoIds((prev) => {
         const next = new Set(prev);
-        unsyncedRecentVideos.forEach((v) => next.add(v.id));
+        unsyncedCloudItems.forEach((v) => next.add(v.id));
         return next;
       });
       setStatusBanner(
-        `${savedCount} yeni/sabitlenen video Buluta (Firestore) kalıcı kaydedildi. Artık GitHub push sonrasında silinmez.`
+        `${savedCount} video/short Buluta (Firestore) kalıcı aktarıldı. Artık tarayıcıda (popaholicstv.com) da görünür ve silinmez.`
       );
       onCatalogUpdated();
     } catch {
@@ -1449,7 +1458,11 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
         return;
       }
       if (data.videos && data.videos.length > 0) {
-        await saveCloudVideosBatch(data.videos.slice(0, 400), new Set(cloudVideoIds));
+        await saveCloudVideosBatch(
+          data.videos.slice(0, 400),
+          new Set(cloudVideoIds),
+          new Set(cloudDeletedIds)
+        );
         setCloudVideoIds((prev) => {
           const next = new Set(prev);
           data.videos!.slice(0, 400).forEach((v) => next.add(v.id));
@@ -2064,6 +2077,36 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
                 </div>
               </div>
 
+              {!loadingLibrary && unsyncedCloudItems.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E07E33]/40 bg-[#E07E33]/10 dark:bg-[#E07E33]/15 px-4 py-3">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <p className="text-xs font-bold text-zinc-900 dark:text-zinc-50">
+                      Buluta Aktarılmayı Bekleyen {unsyncedCloudItems.length} Video/Short Var
+                    </p>
+                    <p className="text-[11px] text-zinc-600 dark:text-zinc-300">
+                      Bu içerikler şu an sadece yerel sunucuda kayıtlı; tarayıcıda (popaholicstv.com) görünmesi için Buluta Aktar&apos;a tıklayın.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={syncingCloud}
+                    onClick={() => void handleSyncRecentVideosToCloud()}
+                    className="min-h-[38px] px-4 rounded-xl bg-[#E07E33] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-95 disabled:opacity-50 shrink-0"
+                  >
+                    {syncingCloud ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <CloudUpload className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {syncingCloud
+                        ? 'Buluta Aktarılıyor...'
+                        : `Buluta Aktar (${unsyncedCloudItems.length})`}
+                    </span>
+                  </button>
+                </div>
+              )}
+
               {/* Organized Dashboard Tabs */}
               <div className="flex items-center gap-1.5 border-b border-zinc-200 dark:border-zinc-800 pb-3 overflow-x-auto no-scrollbar">
                 {(
@@ -2627,7 +2670,7 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
                     </div>
 
                     <div className="flex items-center gap-2">
-                      {unsyncedRecentVideos.length > 0 && (
+                      {unsyncedCloudItems.length > 0 && (
                         <button
                           type="button"
                           disabled={syncingCloud}
@@ -2642,7 +2685,7 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
                           <span>
                             {syncingCloud
                               ? 'Yedekleniyor...'
-                              : `Yeni ${unsyncedRecentVideos.length} Videoyu Buluta Yedekle`}
+                              : `Buluta Aktar (${unsyncedCloudItems.length})`}
                           </span>
                         </button>
                       )}
