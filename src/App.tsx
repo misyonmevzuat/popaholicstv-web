@@ -144,6 +144,7 @@ export default function App() {
   const [totalItems, setTotalItems] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [waitingLoadMore, setWaitingLoadMore] = useState(false);
   const [shortsLoading, setShortsLoading] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [playingVideoId, setPlayingVideoId] = useState<string | null>(null);
@@ -275,6 +276,7 @@ export default function App() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const loadMoreSentinelRef = useRef<HTMLDivElement>(null);
   const fetchingMoreRef = useRef(false);
+  const loadMoreTimerRef = useRef<number | null>(null);
   const lastShortsSeedRef = useRef<number | null>(null);
 
   const fetchPublicBootstrap = useCallback(async () => {
@@ -552,7 +554,7 @@ export default function App() {
     }
   }, [activeTab, debouncedSearch, fetchVideos, routeSlug, selectedCategory]);
 
-  // Infinite scroll sentinel
+  // Infinite scroll sentinel: wait 2 seconds at the bottom so the footer is clearly visible before loading more
   useEffect(() => {
     if (routeSlug || (activeTab !== 'home' && activeTab !== 'for-you')) return;
     if (loading || loadingMore || page >= totalPages) return;
@@ -560,17 +562,40 @@ export default function App() {
     const sentinel = loadMoreSentinelRef.current;
     if (!sentinel) return;
 
+    const clearPendingTimer = () => {
+      if (loadMoreTimerRef.current !== null) {
+        window.clearTimeout(loadMoreTimerRef.current);
+        loadMoreTimerRef.current = null;
+      }
+      setWaitingLoadMore(false);
+    };
+
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries[0]?.isIntersecting && !fetchingMoreRef.current) {
-          void fetchVideos(page + 1, true);
+        const isVisible = Boolean(entries[0]?.isIntersecting);
+        if (isVisible && !fetchingMoreRef.current) {
+          if (loadMoreTimerRef.current === null) {
+            setWaitingLoadMore(true);
+            loadMoreTimerRef.current = window.setTimeout(() => {
+              loadMoreTimerRef.current = null;
+              setWaitingLoadMore(false);
+              if (!fetchingMoreRef.current) {
+                void fetchVideos(page + 1, true);
+              }
+            }, 2000);
+          }
+        } else if (!isVisible) {
+          clearPendingTimer();
         }
       },
-      { rootMargin: '500px 0px' }
+      { rootMargin: '0px', threshold: 0.1 }
     );
 
     observer.observe(sentinel);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      clearPendingTimer();
+    };
   }, [activeTab, fetchVideos, loading, loadingMore, page, routeSlug, totalPages]);
 
   // Load Shorts when Shorts tab is active
@@ -1268,8 +1293,8 @@ export default function App() {
                       ))}
 
                       {activeTab !== 'saved' && page < totalPages && (
-                        <div ref={loadMoreSentinelRef} className="py-2" aria-live="polite">
-                          {loadingMore && (
+                        <div ref={loadMoreSentinelRef} className="py-3" aria-live="polite">
+                          {loadingMore ? (
                             <div className="rounded-2xl bg-white dark:bg-[#151921] border border-zinc-200 dark:border-zinc-800 overflow-hidden animate-pulse">
                               <div className="aspect-video w-full bg-zinc-200 dark:bg-zinc-800" />
                               <div className="p-5 space-y-3">
@@ -1277,6 +1302,13 @@ export default function App() {
                                 <div className="h-3.5 w-1/2 rounded bg-zinc-200 dark:bg-zinc-800" />
                               </div>
                             </div>
+                          ) : waitingLoadMore ? (
+                            <div className="flex items-center justify-center gap-3 rounded-xl border border-zinc-200/80 dark:border-zinc-800/80 bg-white/80 dark:bg-[#151921]/80 px-4 py-2.5 text-xs text-zinc-600 dark:text-zinc-300">
+                              <span className="inline-block w-3.5 h-3.5 rounded-full border-2 border-[#E07E33] border-t-transparent animate-spin" aria-hidden="true" />
+                              <span>Loading more videos...</span>
+                            </div>
+                          ) : (
+                            <div className="h-2" />
                           )}
                         </div>
                       )}

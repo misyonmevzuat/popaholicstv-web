@@ -82,7 +82,7 @@ export const FooterSection: React.FC<FooterSectionProps> = ({
   return (
     <>
       {!hideFooter && (
-        <footer className="border-t border-zinc-200/80 dark:border-zinc-800/80 bg-white/70 dark:bg-[#0C0E12] mt-10 pb-20 md:pb-8">
+        <footer className="border-t border-zinc-200/80 dark:border-zinc-800/80 bg-white/85 dark:bg-[#0C0E12] mt-2 pb-20 md:pb-8">
           <div className="max-w-[1320px] mx-auto px-4 py-8 flex flex-col items-center text-center gap-4">
             <nav
               aria-label="Footer navigation"
@@ -153,7 +153,9 @@ export const FooterSection: React.FC<FooterSectionProps> = ({
                 : 'Contact Us'
             }
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg rounded-2xl bg-white dark:bg-[#151921] border border-zinc-200 dark:border-zinc-800 p-6 shadow-xl space-y-4 max-h-[90dvh] overflow-y-auto"
+            className={`w-full ${
+              legalModal === 'contact' ? 'max-w-lg' : 'max-w-2xl'
+            } rounded-2xl bg-white dark:bg-[#151921] border border-zinc-200 dark:border-zinc-800 p-6 shadow-xl space-y-4 max-h-[90dvh] overflow-y-auto`}
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5">
@@ -188,24 +190,316 @@ export const FooterSection: React.FC<FooterSectionProps> = ({
             </div>
 
             {legalModal === 'privacy' && (
-              <div className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-300 space-y-2.5">
-                <p>
-                  Popaholics TV respects visitor privacy. Video preferences, saved libraries, and theme choices are stored locally in your browser without requiring account registration.
+              <div className="text-xs sm:text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300 space-y-4">
+                <p className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                  Last Updated: December 11, 2026
                 </p>
+
                 <p>
-                  Embedded videos are streamed directly from YouTube and subject to YouTube&apos;s privacy terms. Aggregate view and ad impression counters track anonymous counts only.
+                  Welcome to PopaholicsTV (&ldquo;we,&rdquo; &ldquo;our,&rdquo; or &ldquo;us&rdquo;). We operate the website{' '}
+                  <a
+                    href="https://popaholicstv.com"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[#C8641B] dark:text-[#EE8B42] hover:underline"
+                  >
+                    https://popaholicstv.com
+                  </a>{' '}
+                  and the PopaholicsTV mobile application (collectively, the &ldquo;Service&rdquo;). This Privacy Policy explains how we collect, use, disclose, and safeguard your information when you visit our website or use our mobile application.
                 </p>
+
+                <p>
+                  By accessing or using our Service, you agree to the collection and use of information in accordance with this Privacy Policy.
+                </p>
+
+                <section className="space-y-1.5">
+                  <h4 className="text-xs sm:text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    1. Information We Collect
+                  </h4>
+                  <p>
+                    We do not require you to create an account or submit personal identification information (such as your name, address, or phone number) to browse our content. However, certain non-personal and technical data may be collected automatically when you use our Service:
+                  </p>
+                  <ul className="list-disc pl-5 space-y-1">
+                    <li>
+                      <strong className="text-zinc-800 dark:text-zinc-200">Log and Usage Data:</strong> Our servers and third-party analytics tools may automatically collect information such as your device&apos;s Internet Protocol (IP) address, browser type, operating system, device model, app version, pages or videos viewed, and the time and date of your visit.
+                    </li>
+                    <li>
+                      <strong className="text-zinc-800 dark:text-zinc-200">Cookies and Local Storage:</strong> Our website uses cookies and similar tracking technologies to enhance user experience, remember preferences, and analyze site traffic. Our mobile application may use local device storage (e.g., to save your favorite videos).
+                    </li>
+                  </ul>
+                </section>
+
+                <section className="space-y-1.5">
+                  <h4 className="text-xs sm:text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    2. Amazon Associates Program Disclosure
+                  </h4>
+                  <p>
+                    PopaholicsTV is a participant in the Amazon Services LLC Associates Program, an affiliate advertising program designed to provide a means for sites and apps to earn advertising fees by advertising and linking to Amazon.com.
+                  </p>
+                  <ul className="list-disc pl-5 space-y-1">
+                    <li>As an Amazon Associate, we earn from qualifying purchases.</li>
+                    <li>
+                      When you click on an Amazon product link on our website or mobile application, you will be redirected to Amazon&apos;s website or mobile app. Amazon and third-party partners may use cookies, pixels, or device identifiers to track the referral for commission purposes. We do not have access to or control over the cookies or data collected by Amazon.
+                    </li>
+                  </ul>
+                </section>
+
+                <section className="space-y-1.5">
+                  <h4 className="text-xs sm:text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    3. Third-Party Services and APIs
+                  </h4>
+                  <p>
+                    Our Service integrates third-party services to display video content and improve functionality. These third parties may collect information used to identify your device in accordance with their own privacy policies:
+                  </p>
+                  <ul className="list-disc pl-5 space-y-1">
+                    <li>
+                      <strong className="text-zinc-800 dark:text-zinc-200">YouTube API Services:</strong> Our website and mobile application display embedded videos using YouTube API Services. By watching videos through our Service, you are also agreeing to be bound by the YouTube Terms of Service (
+                      <a
+                        href="https://youtube.com"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[#C8641B] dark:text-[#EE8B42] hover:underline"
+                      >
+                        https://youtube.com
+                      </a>
+                      ) and the Google Privacy Policy (
+                      <a
+                        href="https://google.com"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[#C8641B] dark:text-[#EE8B42] hover:underline"
+                      >
+                        https://google.com
+                      </a>
+                      ).
+                    </li>
+                    <li>
+                      <strong className="text-zinc-800 dark:text-zinc-200">Google Play Services / Firebase:</strong> Our mobile application utilizes Google Play Services and/or Firebase for app stability, crash reporting, push notifications, and database management.
+                    </li>
+                    <li>
+                      <strong className="text-zinc-800 dark:text-zinc-200">Third-Party Advertising &amp; Analytics:</strong> We may use third-party analytics or ad partners that use cookies, SDKs, or Web Beacons to measure traffic and serve relevant content.
+                    </li>
+                  </ul>
+                </section>
+
+                <section className="space-y-1.5">
+                  <h4 className="text-xs sm:text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    4. External Links
+                  </h4>
+                  <p>
+                    Our Service contains links to external websites (such as Amazon.com) that are not operated by us. If you click on a third-party link, you will be directed to that third party&apos;s site or app. We strongly advise you to review the Privacy Policy of every site you visit. We have no control over and assume no responsibility for the content, privacy policies, or practices of any third-party sites or services.
+                  </p>
+                </section>
+
+                <section className="space-y-1.5">
+                  <h4 className="text-xs sm:text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    5. Children&apos;s Privacy (COPPA Compliance)
+                  </h4>
+                  <p>
+                    Our Service is intended for a general audience and is not directed to children under the age of 13. We do not knowingly collect personally identifiable information from children under 13. If you are a parent or guardian and believe your child has provided us with personal data, please contact us immediately so we can take necessary actions to remove such information.
+                  </p>
+                </section>
+
+                <section className="space-y-1.5">
+                  <h4 className="text-xs sm:text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    6. Data Security and Retention
+                  </h4>
+                  <p>
+                    We value your trust and strive to use commercially acceptable means to protect your information. However, no method of transmission over the internet or method of electronic storage is 100% secure, and we cannot guarantee absolute security.
+                  </p>
+                </section>
+
+                <section className="space-y-1.5">
+                  <h4 className="text-xs sm:text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    7. Your Privacy Rights and Choices
+                  </h4>
+                  <ul className="list-disc pl-5 space-y-1">
+                    <li>
+                      <strong className="text-zinc-800 dark:text-zinc-200">Cookies:</strong> You can choose to disable cookies through your individual browser options.
+                    </li>
+                    <li>
+                      <strong className="text-zinc-800 dark:text-zinc-200">Push Notifications:</strong> You can opt out of receiving push notifications from our mobile application at any time by changing the notification settings on your mobile device.
+                    </li>
+                    <li>
+                      <strong className="text-zinc-800 dark:text-zinc-200">Data Deletion Requests:</strong> If you have contacted us directly via email and wish to have your correspondence or data deleted, please contact us using the details below.
+                    </li>
+                  </ul>
+                </section>
+
+                <section className="space-y-1.5">
+                  <h4 className="text-xs sm:text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    8. Changes to This Privacy Policy
+                  </h4>
+                  <p>
+                    We may update our Privacy Policy from time to time. Any changes will be posted on this page with an updated &ldquo;Last Updated&rdquo; date. You are advised to review this Privacy Policy periodically for any changes.
+                  </p>
+                </section>
+
+                <section className="space-y-1.5">
+                  <h4 className="text-xs sm:text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    9. Contact Us
+                  </h4>
+                  <p>
+                    If you have any questions, concerns, or requests regarding this Privacy Policy or our data practices, please contact us at:
+                  </p>
+                  <ul className="list-disc pl-5 space-y-1">
+                    <li>
+                      Email:{' '}
+                      <a
+                        href="mailto:info@popaholicstv.com"
+                        className="text-[#C8641B] dark:text-[#EE8B42] hover:underline"
+                      >
+                        info@popaholicstv.com
+                      </a>
+                    </li>
+                    <li>
+                      Website:{' '}
+                      <a
+                        href="https://popaholicstv.com"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[#C8641B] dark:text-[#EE8B42] hover:underline"
+                      >
+                        https://popaholicstv.com
+                      </a>
+                    </li>
+                  </ul>
+                </section>
               </div>
             )}
 
             {legalModal === 'terms' && (
-              <div className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-300 space-y-2.5">
-                <p>
-                  All curated skincare, extraction, and spa videos are embedded via official creator players and remain the intellectual property of their respective channel owners.
+              <div className="text-xs sm:text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300 space-y-4">
+                <p className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                  Last Updated: December 11, 2026
                 </p>
+
                 <p>
-                  Sponsored placements and product recommendations are clearly labeled &ldquo;Sponsored&rdquo; and may include affiliate links as disclosed in the site footer.
+                  Welcome to Popaholics TV (&ldquo;we,&rdquo; &ldquo;our,&rdquo; or &ldquo;us&rdquo;). By accessing or using our website (
+                  <a
+                    href="https://popaholicstv.com"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[#C8641B] dark:text-[#EE8B42] hover:underline"
+                  >
+                    https://popaholicstv.com
+                  </a>
+                  ) and the Popaholics TV mobile application (collectively, the &ldquo;Service&rdquo;), you agree to be bound by these Terms of Service (&ldquo;Terms&rdquo;). If you do not agree to these Terms, please do not use our Service.
                 </p>
+
+                <section className="space-y-1.5">
+                  <h4 className="text-xs sm:text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    1. Use of the Service
+                  </h4>
+                  <p>
+                    Popaholics TV provides curated skincare, extraction, and educational video feeds for informational and entertainment purposes only. You agree to use the Service only for lawful purposes and in a way that does not infringe the rights of, restrict, or inhibit anyone else&apos;s use of the Service. You must be at least 13 years of age to use this Service.
+                  </p>
+                </section>
+
+                <section className="space-y-1.5">
+                  <h4 className="text-xs sm:text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    2. Medical and Skincare Disclaimer
+                  </h4>
+                  <p>
+                    The videos, articles, and product recommendations featured on Popaholics TV are for informational and entertainment purposes only and do not constitute professional medical or dermatological advice. Always seek the advice of a qualified healthcare provider or dermatologist with any questions you may have regarding a medical condition or skin treatment. Never disregard professional medical advice or delay in seeking it because of something you have seen on our Service.
+                  </p>
+                </section>
+
+                <section className="space-y-1.5">
+                  <h4 className="text-xs sm:text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    3. Intellectual Property and Third-Party Content
+                  </h4>
+                  <ul className="list-disc pl-5 space-y-1">
+                    <li>
+                      <strong className="text-zinc-800 dark:text-zinc-200">Website and App Design:</strong> All original design elements, logos, text, and layout of Popaholics TV are the property of Popaholics TV and are protected by copyright laws.
+                    </li>
+                    <li>
+                      <strong className="text-zinc-800 dark:text-zinc-200">Embedded Videos:</strong> Popaholics TV displays publicly available videos embedded via official YouTube API Services. All embedded videos remain the sole intellectual property of their respective creators and copyright holders. We do not claim ownership over any third-party video content. By watching videos on our Service, you also agree to be bound by the YouTube Terms of Service (
+                      <a
+                        href="https://youtube.com"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[#C8641B] dark:text-[#EE8B42] hover:underline"
+                      >
+                        https://youtube.com
+                      </a>
+                      ).
+                    </li>
+                  </ul>
+                </section>
+
+                <section className="space-y-1.5">
+                  <h4 className="text-xs sm:text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    4. Amazon Associates and Affiliate Links Disclosure
+                  </h4>
+                  <p>
+                    Popaholics TV is a participant in the Amazon Services LLC Associates Program, an affiliate advertising program designed to provide a means for sites and apps to earn advertising fees by advertising and linking to Amazon.com.
+                  </p>
+                  <ul className="list-disc pl-5 space-y-1">
+                    <li>As an Amazon Associate, Popaholics TV earns from qualifying purchases.</li>
+                    <li>
+                      Product prices, availability, and details displayed on Amazon.com are subject to change without notice. Any purchase you make through an affiliate link is strictly between you and Amazon.com.
+                    </li>
+                  </ul>
+                </section>
+
+                <section className="space-y-1.5">
+                  <h4 className="text-xs sm:text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    5. Third-Party Websites and Services
+                  </h4>
+                  <p>
+                    Our Service contains links to third-party websites or services (such as Amazon.com and YouTube) that are not owned or controlled by Popaholics TV. We assume no responsibility for the content, privacy policies, products, or practices of any third-party websites or services.
+                  </p>
+                </section>
+
+                <section className="space-y-1.5">
+                  <h4 className="text-xs sm:text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    6. Disclaimer of Warranties and Limitation of Liability
+                  </h4>
+                  <p>
+                    The Service is provided on an &ldquo;AS IS&rdquo; and &ldquo;AS AVAILABLE&rdquo; basis without warranties of any kind, either express or implied. To the fullest extent permitted by law, Popaholics TV shall not be liable for any indirect, incidental, special, consequential, or punitive damages resulting from your access to or use of the Service, or any products purchased through third-party links.
+                  </p>
+                </section>
+
+                <section className="space-y-1.5">
+                  <h4 className="text-xs sm:text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    7. Changes to These Terms
+                  </h4>
+                  <p>
+                    We reserve the right to modify or replace these Terms at any time. Any changes will be posted on this page with an updated &ldquo;Last Updated&rdquo; date. Your continued use of the Service after any such changes constitutes your acceptance of the new Terms.
+                  </p>
+                </section>
+
+                <section className="space-y-1.5">
+                  <h4 className="text-xs sm:text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    8. Contact Us
+                  </h4>
+                  <p>
+                    If you have any questions about these Terms of Service, please contact us at:
+                  </p>
+                  <ul className="list-disc pl-5 space-y-1">
+                    <li>
+                      Email:{' '}
+                      <a
+                        href="mailto:info@popaholicstv.com"
+                        className="text-[#C8641B] dark:text-[#EE8B42] hover:underline"
+                      >
+                        info@popaholicstv.com
+                      </a>
+                    </li>
+                    <li>
+                      Website:{' '}
+                      <a
+                        href="https://popaholicstv.com"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[#C8641B] dark:text-[#EE8B42] hover:underline"
+                      >
+                        https://popaholicstv.com
+                      </a>
+                    </li>
+                  </ul>
+                </section>
               </div>
             )}
 
