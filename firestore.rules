@@ -53,6 +53,89 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidCloudVideo(data, videoId) {
+      return data.keys().hasAll([
+          'id', 'wpId', 'youtubeId', 'platform', 'embedUrl', 'customThumbnailUrl',
+          'slug', 'title', 'description', 'category', 'categoryLabel',
+          'publishedAt', 'sourceUrl', 'thumbnailUrl', 'channelHint', 'tags',
+          'isShort', 'pinned', 'viewCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'wpId', 'youtubeId', 'platform', 'embedUrl', 'customThumbnailUrl',
+          'slug', 'title', 'description', 'category', 'categoryLabel',
+          'publishedAt', 'sourceUrl', 'thumbnailUrl', 'channelHint', 'tags',
+          'isShort', 'pinned', 'viewCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string &&
+        data.id.size() > 0 &&
+        data.id.size() <= 128 &&
+        data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.id == videoId &&
+        data.wpId is number &&
+        data.wpId >= 0 &&
+        data.youtubeId is string &&
+        data.youtubeId.size() <= 64 &&
+        data.platform is string &&
+        data.platform.size() > 0 &&
+        data.platform.size() <= 24 &&
+        data.platform in [
+          'youtube', 'tiktok', 'instagram', 'facebook', 'twitter', 'reddit',
+          'rumble', 'pinterest', 'twitch', 'vk', 'vimeo', 'dailymotion',
+          'direct', 'iframe'
+        ] &&
+        data.embedUrl is string &&
+        data.embedUrl.size() <= 2000 &&
+        data.customThumbnailUrl is string &&
+        data.customThumbnailUrl.size() <= 2000 &&
+        data.slug is string &&
+        data.slug.size() > 0 &&
+        data.slug.size() <= 128 &&
+        data.title is string &&
+        data.title.size() > 0 &&
+        data.title.size() <= 200 &&
+        data.description is string &&
+        data.description.size() <= 600 &&
+        data.category is string &&
+        data.category in ['blackheads', 'cysts', 'acne', 'spa', 'pores'] &&
+        data.categoryLabel is string &&
+        data.categoryLabel.size() > 0 &&
+        data.categoryLabel.size() <= 60 &&
+        data.publishedAt is string &&
+        data.publishedAt.size() > 0 &&
+        data.publishedAt.size() <= 64 &&
+        data.sourceUrl is string &&
+        data.sourceUrl.size() <= 2000 &&
+        data.thumbnailUrl is string &&
+        data.thumbnailUrl.size() <= 2000 &&
+        data.channelHint is string &&
+        data.channelHint.size() <= 100 &&
+        data.tags is list &&
+        data.tags.size() <= 10 &&
+        (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 40)) &&
+        data.isShort is bool &&
+        data.pinned is bool &&
+        data.viewCount is number &&
+        data.viewCount >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDeletedVideo(data, videoId) {
+      return data.keys().hasAll(['videoId', 'deletedByUid', 'deletedAt']) &&
+        data.keys().hasOnly(['videoId', 'deletedByUid', 'deletedAt']) &&
+        data.videoId is string &&
+        data.videoId.size() > 0 &&
+        data.videoId.size() <= 128 &&
+        data.videoId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.videoId == videoId &&
+        data.deletedByUid is string &&
+        data.deletedByUid.size() > 0 &&
+        data.deletedByUid.size() <= 128 &&
+        data.deletedByUid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.deletedByUid == request.auth.uid &&
+        data.deletedAt is timestamp;
+    }
+
     match /admins/{adminId} {
       allow get: if isVerifiedEmail() && isValidId(adminId) && (
         request.auth.uid == adminId || isAdmin()
@@ -74,6 +157,51 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly(['email', 'role', 'updatedAt']);
 
       allow delete: if isAdmin() && isValidId(adminId);
+    }
+
+    match /cloud_videos/{videoId} {
+      allow get: if isValidId(videoId);
+      allow list: if request.query.limit is int && request.query.limit > 0 && request.query.limit <= 1000;
+
+      allow create: if isAdmin() &&
+        isValidId(videoId) &&
+        isValidCloudVideo(incoming(), videoId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isAdmin() &&
+        isValidId(videoId) &&
+        isValidCloudVideo(incoming(), videoId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'wpId', 'youtubeId', 'platform', 'embedUrl', 'customThumbnailUrl',
+          'slug', 'title', 'description', 'category', 'categoryLabel',
+          'publishedAt', 'sourceUrl', 'thumbnailUrl', 'channelHint', 'tags',
+          'isShort', 'pinned', 'viewCount', 'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(videoId);
+    }
+
+    match /deleted_videos/{videoId} {
+      allow get: if isValidId(videoId);
+      allow list: if request.query.limit is int && request.query.limit > 0 && request.query.limit <= 1000;
+
+      allow create: if isAdmin() &&
+        isValidId(videoId) &&
+        isValidDeletedVideo(incoming(), videoId) &&
+        incoming().deletedAt == request.time;
+
+      allow update: if isAdmin() &&
+        isValidId(videoId) &&
+        isValidDeletedVideo(incoming(), videoId) &&
+        incoming().videoId == existing().videoId &&
+        incoming().deletedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['deletedByUid', 'deletedAt']);
+
+      allow delete: if isAdmin() && isValidId(videoId);
     }
   }
 }

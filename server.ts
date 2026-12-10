@@ -724,6 +724,7 @@ function normalizeCatalogSlugs(videos: VideoItem[]): { videos: VideoItem[]; chan
 
 function loadCatalog() {
   let rawVideos: VideoItem[] | null = null;
+  let catalogVideosCount = -1;
   let shorts: ShortItem[] | null = null;
   let needsVideosSync = false;
 
@@ -734,9 +735,12 @@ function loadCatalog() {
       if (Array.isArray(parsed.shorts)) {
         shorts = parsed.shorts;
       }
-      if (!fs.existsSync(VIDEOS_FILE) && Array.isArray(parsed.videos)) {
-        rawVideos = parsed.videos as VideoItem[];
-        needsVideosSync = true;
+      if (Array.isArray(parsed.videos)) {
+        catalogVideosCount = parsed.videos.length;
+        if (!fs.existsSync(VIDEOS_FILE)) {
+          rawVideos = parsed.videos as VideoItem[];
+          needsVideosSync = true;
+        }
       }
     }
   } catch {
@@ -769,7 +773,7 @@ function loadCatalog() {
   const { videos, changed } = normalizeCatalogSlugs(rawVideos);
   catalogStore = { videos, shorts: finalShorts };
 
-  if (needsVideosSync || changed) {
+  if (needsVideosSync || changed || catalogVideosCount !== videos.length) {
     try {
       saveCatalog();
     } catch {
@@ -3431,6 +3435,7 @@ async function startServer() {
     res.json({
       addedVideos: newVideos.length,
       addedShorts: newShorts.length,
+      videos: newVideos.map(withViewCount),
       importedIds: [
         ...newVideos.map((v) => v.youtubeId),
         ...newShorts.map((s) => s.youtubeId),
@@ -4008,6 +4013,7 @@ async function startServer() {
       skippedDuplicates,
       totalVideos: catalogStore.videos.length,
       sampleSlugs: added.slice(0, 5).map((v) => `/${v.slug}/`),
+      videos: added.map(withViewCount),
     });
   });
 

@@ -7,6 +7,7 @@ import {
   Check,
   CheckCircle2,
   CheckSquare,
+  CloudUpload,
   Download,
   ExternalLink,
   FileCode2,
@@ -41,6 +42,14 @@ import {
   signInWithGoogleRedirect,
   signOutGoogle,
 } from '../firebase';
+import {
+  fetchCloudCatalogState,
+  markVideoDeletedInCloud,
+  markVideosDeletedBatch,
+  mergeVideosWithCloud,
+  saveCloudVideo,
+  saveCloudVideosBatch,
+} from '../services/firestoreCatalog';
 import {
   detectVideoPlatform,
   parseUniversalVideoInput,
@@ -271,6 +280,9 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
     customThumbnailUrl: '',
   });
   const [savingEdit, setSavingEdit] = useState(false);
+  const [cloudVideoIds, setCloudVideoIds] = useState<Set<string>>(() => new Set());
+  const [cloudDeletedIds, setCloudDeletedIds] = useState<Set<string>>(() => new Set());
+  const [syncingCloud, setSyncingCloud] = useState(false);
 
   // Verification state
   const [verifyingCatalog, setVerifyingCatalog] = useState(false);
@@ -341,17 +353,38 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
     if (!adminToken) return;
     setLoadingLibrary(true);
     try {
-      const res = await fetch('/api/admin/catalog', {
-        headers: { Authorization: `Bearer ${adminToken}` },
-      });
+      const [res, cloudState] = await Promise.all([
+        fetch('/api/admin/catalog', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }),
+        fetchCloudCatalogState().catch(() => ({
+          cloudVideos: [] as VideoItem[],
+          deletedIds: new Set<string>(),
+          cloudVideoIds: new Set<string>(),
+        })),
+      ]);
       if (res.status === 401) {
         onSetAdminToken(null);
         return;
       }
       if (!res.ok) throw new Error('Failed');
       const data = (await res.json()) as { videos: VideoItem[]; shorts: ShortItem[] };
-      setLibVideos(data.videos || []);
-      setLibShorts(data.shorts || []);
+      const mergedVideos = mergeVideosWithCloud(data.videos || [], cloudState, {
+        prependCloud: true,
+      });
+      const filteredShorts = (data.shorts || []).filter(
+        (s) =>
+          !cloudState.deletedIds.has(s.id) &&
+          !(
+            s.youtubeId &&
+            (cloudState.deletedIds.has(s.youtubeId) ||
+              cloudState.deletedIds.has(`yt-${s.youtubeId}`))
+          )
+      );
+      setCloudVideoIds(cloudState.cloudVideoIds);
+      setCloudDeletedIds(cloudState.deletedIds);
+      setLibVideos(mergedVideos);
+      setLibShorts(filteredShorts);
     } catch {
       setErrorBanner('Could not load video library.');
     } finally {
@@ -643,7 +676,19 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
         setErrorBanner(data.error || 'Could not add video.');
         return;
       }
-      setLibVideos((prev) => [data.video!, ...prev]);
+      const savedCloud = await saveCloudVideo(data.video, { knownDeletedIds: cloudDeletedIds });
+      setCloudVideoIds((prev) => {
+        const next = new Set(prev);
+        next.add(savedCloud.id);
+        return next;
+      });
+      setCloudDeletedIds((prev) => {
+        if (!prev.has(savedCloud.id)) return prev;
+        const next = new Set(prev);
+        next.delete(savedCloud.id);
+        return next;
+      });
+      setLibVideos((prev) => [savedCloud, ...prev.filter((v) => v.id !== savedCloud.id)]);
       setSingleTitle('');
       setSingleVideoUrl('');
       setSingleCustomThumbnail('');
@@ -652,10 +697,10 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
       setSingleTags('');
       setSingleDescription('');
       setSinglePinned(false);
-      setStatusBanner(`Published "${data.video.title}" at /${data.video.slug}/`);
+      setStatusBanner(`Published "${savedCloud.title}" at /${savedCloud.slug}/ (Buluta kalıcı kaydedildi)`);
       onCatalogUpdated();
     } catch {
-      setErrorBanner('Network error while adding video.');
+      setErrorBanner('Network or cloud sync error while adding video.');
     } finally {
       setSavingSingleVideo(false);
     }
@@ -716,7 +761,16 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
           setErrorBanner('Could not remove unplayable videos.');
           return;
         }
+        await markVideosDeletedBatch(youtubeIds);
         const removedSet = new Set(youtubeIds);
+        setCloudDeletedIds((prev) => {
+          const next = new Set(prev);
+          youtubeIds.forEach((id) => {
+            next.add(id);
+            next.add(`yt-${id}`);
+          });
+          return next;
+        });
         setLibVideos((prev) => prev.filter((v) => !removedSet.has(v.youtubeId)));
         setLibShorts((prev) => prev.filter((s) => !removedSet.has(s.youtubeId)));
         setLastVerifyReport((prev) => {
@@ -731,7 +785,7 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
             results: remaining,
           };
         });
-        setStatusBanner(`Removed ${youtubeIds.length} unplayable item(s).`);
+        setStatusBanner(`Removed ${youtubeIds.length} unplayable item(s) permanently.`);
         onCatalogUpdated();
       } catch {
         setErrorBanner('Connection error while removing unplayable videos.');
@@ -764,6 +818,7 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
       const data = (await res.json()) as {
         addedVideos?: number;
         addedShorts?: number;
+        videos?: VideoItem[];
         importedIds?: string[];
         totalVideos?: number;
         totalShorts?: number;
@@ -773,10 +828,18 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
         setErrorBanner(data.error || 'Import failed.');
         return;
       }
+      if (data.videos && data.videos.length > 0) {
+        await saveCloudVideosBatch(data.videos, new Set(cloudVideoIds));
+        setCloudVideoIds((prev) => {
+          const next = new Set(prev);
+          data.videos!.forEach((v) => next.add(v.id));
+          return next;
+        });
+      }
       const importedSet = new Set(items.map((i) => i.youtubeId));
       markImportedInList(importedSet);
       setStatusBanner(
-        `Saved ${data.addedVideos ?? 0} videos and ${data.addedShorts ?? 0} Shorts. Total library: ${data.totalVideos ?? 0} videos.`
+        `Saved ${data.addedVideos ?? 0} videos (buluta kalıcı) and ${data.addedShorts ?? 0} Shorts. Total library: ${data.totalVideos ?? 0} videos.`
       );
       void loadLibrary();
       onCatalogUpdated();
@@ -1022,14 +1085,49 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
         onSetAdminToken(null);
         return;
       }
-      const data = (await res.json()) as { video?: VideoItem; error?: string };
-      if (!res.ok || !data.video) {
-        setErrorBanner(data.error || 'Could not save video changes.');
-        return;
+
+      let updatedVideo: VideoItem | undefined;
+      if (res.status === 404) {
+        const localExisting = libVideos.find((v) => v.id === videoId);
+        if (!localExisting) {
+          setErrorBanner('Video not found.');
+          return;
+        }
+        const parsedSource = parseUniversalVideoInput(editDraft.videoUrl);
+        const catObj = NICHE_CATEGORIES.find((c) => c.id === editDraft.category);
+        const trimmedCustomThumb = editDraft.customThumbnailUrl.trim();
+        updatedVideo = {
+          ...localExisting,
+          title: editDraft.title.trim() || localExisting.title,
+          description: editDraft.description.trim() || undefined,
+          category: editDraft.category,
+          categoryLabel: catObj?.label || localExisting.categoryLabel,
+          slug: editDraft.slug.trim() || localExisting.slug,
+          youtubeId: parsedSource?.youtubeId ?? localExisting.youtubeId,
+          platform: parsedSource?.platform ?? localExisting.platform,
+          embedUrl: parsedSource?.embedUrl ?? localExisting.embedUrl,
+          sourceUrl: parsedSource?.sourceUrl ?? localExisting.sourceUrl,
+          customThumbnailUrl: trimmedCustomThumb || undefined,
+          thumbnailUrl: trimmedCustomThumb || parsedSource?.thumbnailUrl || localExisting.thumbnailUrl,
+        };
+      } else {
+        const data = (await res.json()) as { video?: VideoItem; error?: string };
+        if (!res.ok || !data.video) {
+          setErrorBanner(data.error || 'Could not save video changes.');
+          return;
+        }
+        updatedVideo = data.video;
       }
-      setLibVideos((prev) => prev.map((v) => (v.id === videoId ? data.video! : v)));
+
+      const cloudSaved = await saveCloudVideo(updatedVideo, { knownDeletedIds: cloudDeletedIds });
+      setCloudVideoIds((prev) => {
+        const next = new Set(prev);
+        next.add(cloudSaved.id);
+        return next;
+      });
+      setLibVideos((prev) => prev.map((v) => (v.id === videoId ? cloudSaved : v)));
       setEditingVideoId(null);
-      setStatusBanner(`Updated "${data.video.title}" (/${data.video.slug}/)`);
+      setStatusBanner(`Updated "${cloudSaved.title}" (/${cloudSaved.slug}/)`);
       onCatalogUpdated();
     } catch {
       setErrorBanner('Failed to save video edits.');
@@ -1047,13 +1145,25 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
         headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({ pinned: nextPinned }),
       });
+      let updatedVideo: VideoItem | null = null;
       if (res.ok) {
         const data = (await res.json()) as { video: VideoItem };
-        setLibVideos((prev) => prev.map((v) => (v.id === video.id ? data.video : v)));
+        updatedVideo = data.video;
+      } else if (res.status === 404) {
+        updatedVideo = { ...video, pinned: nextPinned };
+      }
+      if (updatedVideo) {
+        const cloudSaved = await saveCloudVideo(updatedVideo, { knownDeletedIds: cloudDeletedIds });
+        setCloudVideoIds((prev) => {
+          const next = new Set(prev);
+          next.add(cloudSaved.id);
+          return next;
+        });
+        setLibVideos((prev) => prev.map((v) => (v.id === video.id ? cloudSaved : v)));
         onCatalogUpdated();
       }
     } catch {
-      // ignore
+      setErrorBanner('Could not update pin state in cloud.');
     }
   };
 
@@ -1061,6 +1171,16 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
     if (!adminToken) return;
     setErrorBanner(null);
     try {
+      if (kind === 'video') {
+        const target = libVideos.find((v) => v.id === id);
+        await markVideoDeletedInCloud(target || id);
+      } else {
+        const targetShort = libShorts.find((s) => s.id === id);
+        await markVideoDeletedInCloud(
+          targetShort?.youtubeId ? { id, youtubeId: targetShort.youtubeId } : id
+        );
+      }
+
       const url =
         kind === 'video'
           ? `/api/videos/${encodeURIComponent(id)}`
@@ -1073,21 +1193,67 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
         onSetAdminToken(null);
         return;
       }
-      if (!res.ok) {
+      if (!res.ok && res.status !== 404) {
         const errData = (await res.json().catch(() => null)) as { error?: string } | null;
         setErrorBanner(errData?.error || 'Could not delete item.');
         return;
       }
       if (kind === 'video') {
+        setCloudVideoIds((prev) => {
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+        setCloudDeletedIds((prev) => {
+          const next = new Set(prev);
+          next.add(id);
+          return next;
+        });
         setLibVideos((prev) => prev.filter((v) => v.id !== id));
-        setStatusBanner('Video permanently deleted from server.');
+        setStatusBanner('Video permanently deleted (cloud + server).');
       } else {
+        setCloudDeletedIds((prev) => {
+          const next = new Set(prev);
+          next.add(id);
+          return next;
+        });
         setLibShorts((prev) => prev.filter((s) => s.id !== id));
-        setStatusBanner('Short permanently deleted from server.');
+        setStatusBanner('Short permanently deleted (cloud + server).');
       }
       onCatalogUpdated();
     } catch {
-      setErrorBanner('Network error while deleting item.');
+      setErrorBanner('Network or cloud error while deleting item.');
+    }
+  };
+
+  const unsyncedRecentVideos = useMemo(
+    () =>
+      libVideos.filter(
+        (v) => (v.wpId >= 1_000_000_000_000 || Boolean(v.pinned)) && !cloudVideoIds.has(v.id)
+      ),
+    [cloudVideoIds, libVideos]
+  );
+
+  const handleSyncRecentVideosToCloud = async () => {
+    if (!adminToken || unsyncedRecentVideos.length === 0) return;
+    setSyncingCloud(true);
+    setErrorBanner(null);
+    setStatusBanner(null);
+    try {
+      const savedCount = await saveCloudVideosBatch(unsyncedRecentVideos, new Set(cloudVideoIds));
+      setCloudVideoIds((prev) => {
+        const next = new Set(prev);
+        unsyncedRecentVideos.forEach((v) => next.add(v.id));
+        return next;
+      });
+      setStatusBanner(
+        `${savedCount} yeni/sabitlenen video Buluta (Firestore) kalıcı kaydedildi. Artık GitHub push sonrasında silinmez.`
+      );
+      onCatalogUpdated();
+    } catch {
+      setErrorBanner('Buluta yedekleme sırasında hata oluştu. Lütfen tekrar deneyin.');
+    } finally {
+      setSyncingCloud(false);
     }
   };
 
@@ -1275,11 +1441,20 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
         skippedDuplicates?: number;
         totalVideos?: number;
         sampleSlugs?: string[];
+        videos?: VideoItem[];
         error?: string;
       };
       if (!res.ok) {
         setErrorBanner(data.error || 'WordPress import failed.');
         return;
+      }
+      if (data.videos && data.videos.length > 0) {
+        await saveCloudVideosBatch(data.videos.slice(0, 400), new Set(cloudVideoIds));
+        setCloudVideoIds((prev) => {
+          const next = new Set(prev);
+          data.videos!.slice(0, 400).forEach((v) => next.add(v.id));
+          return next;
+        });
       }
       setStatusBanner(
         `Imported ${data.importedCount ?? 0} WordPress videos (${data.skippedDuplicates ?? 0} duplicates skipped). Sample slugs: ${(data.sampleSlugs || []).join(', ')}`
@@ -2452,6 +2627,25 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
                     </div>
 
                     <div className="flex items-center gap-2">
+                      {unsyncedRecentVideos.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={syncingCloud}
+                          onClick={() => void handleSyncRecentVideosToCloud()}
+                          className="min-h-[38px] px-3.5 rounded-xl bg-[#E07E33] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-95 disabled:opacity-50"
+                        >
+                          {syncingCloud ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <CloudUpload className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            {syncingCloud
+                              ? 'Yedekleniyor...'
+                              : `Yeni ${unsyncedRecentVideos.length} Videoyu Buluta Yedekle`}
+                          </span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={verifyingCatalog}
@@ -2490,9 +2684,15 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
                     </div>
                   ) : (
                     <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
-                      <p className="text-[11px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
-                        Showing {Math.min(filteredLibVideos.length, 150)} of {filteredLibVideos.length} videos · {libShorts.length} Shorts
-                      </p>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
+                        <p>
+                          Showing {Math.min(filteredLibVideos.length, 150)} of {filteredLibVideos.length} videos · {libShorts.length} Shorts
+                        </p>
+                        <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-sans font-medium">
+                          <CheckCircle2 className="w-3 h-3" />
+                          <span>Bulutta (Firestore): {cloudVideoIds.size} video kalıcı</span>
+                        </span>
+                      </div>
                       {filteredLibVideos.slice(0, 150).map((video) => {
                         const isEditing = editingVideoId === video.id;
                         const vCheck = video.youtubeId ? verifyById[video.youtubeId] : undefined;

@@ -29,6 +29,13 @@ import {
   resolveGoogleRedirectResult,
   signOutGoogle,
 } from './firebase';
+import {
+  type CloudCatalogState,
+  fetchCloudCatalogState,
+  isVideoDeletedInCloud,
+  markVideoDeletedInCloud,
+  mergeVideosWithCloud,
+} from './services/firestoreCatalog';
 import { detectVideoPlatform } from './utils/videoPlatform';
 import type {
   AdsConfig,
@@ -164,6 +171,13 @@ export default function App() {
     null
   );
   const [legalModal, setLegalModal] = useState<LegalModalKind>(null);
+  const [cloudState, setCloudState] = useState<CloudCatalogState>(() => ({
+    cloudVideos: [],
+    deletedIds: new Set<string>(),
+    cloudVideoIds: new Set<string>(),
+  }));
+  const cloudStateRef = useRef<CloudCatalogState>(cloudState);
+  cloudStateRef.current = cloudState;
 
   useEffect(() => {
     try {
@@ -274,9 +288,21 @@ export default function App() {
     }
   }, []);
 
+  const refreshCloudState = useCallback(async (): Promise<CloudCatalogState> => {
+    try {
+      const next = await fetchCloudCatalogState();
+      cloudStateRef.current = next;
+      setCloudState(next);
+      return next;
+    } catch {
+      return cloudStateRef.current;
+    }
+  }, []);
+
   useEffect(() => {
     void fetchPublicBootstrap();
-  }, [fetchPublicBootstrap]);
+    void refreshCloudState();
+  }, [fetchPublicBootstrap, refreshCloudState]);
 
   // Listen for browser back/forward navigation between / and /{slug}/
   useEffect(() => {
@@ -300,6 +326,11 @@ export default function App() {
     let cancelled = false;
     setSlugLoading(true);
     setSlugNotFound(false);
+    const cloudSnapshot = cloudStateRef.current;
+    const cloudMatch = cloudSnapshot.cloudVideos.find(
+      (v) => v.slug === routeSlug && !isVideoDeletedInCloud(v, cloudSnapshot.deletedIds)
+    );
+
     fetch(`/api/video-by-slug/${encodeURIComponent(routeSlug)}`)
       .then((res) => {
         if (!res.ok) throw new Error('Not found');
@@ -307,12 +338,50 @@ export default function App() {
       })
       .then((data) => {
         if (cancelled) return;
-        setSlugVideo(data.video);
-        setSlugRelated(data.related || []);
-        setPlayingVideoId(data.video.id);
+        const activeCloud = cloudStateRef.current;
+        if (isVideoDeletedInCloud(data.video, activeCloud.deletedIds)) {
+          if (cloudMatch) {
+            setSlugVideo(cloudMatch);
+            setSlugRelated([]);
+            setPlayingVideoId(cloudMatch.id);
+            return;
+          }
+          setSlugVideo(null);
+          setSlugNotFound(true);
+          return;
+        }
+        const cloudOverride = activeCloud.cloudVideos.find((cv) => cv.id === data.video.id);
+        const resolvedVideo = cloudOverride
+          ? {
+              ...cloudOverride,
+              viewCount: Math.max(cloudOverride.viewCount ?? 0, data.video.viewCount ?? 0),
+            }
+          : data.video;
+        const resolvedRelated = mergeVideosWithCloud(data.related || [], activeCloud);
+        setSlugVideo(resolvedVideo);
+        setSlugRelated(resolvedRelated);
+        setPlayingVideoId(resolvedVideo.id);
       })
       .catch(() => {
         if (cancelled) return;
+        const activeCloud = cloudStateRef.current;
+        const fallbackCloudVideo = activeCloud.cloudVideos.find(
+          (v) => v.slug === routeSlug && !isVideoDeletedInCloud(v, activeCloud.deletedIds)
+        );
+        if (fallbackCloudVideo) {
+          const relatedFromCloud = activeCloud.cloudVideos
+            .filter(
+              (v) =>
+                v.id !== fallbackCloudVideo.id &&
+                v.category === fallbackCloudVideo.category &&
+                !isVideoDeletedInCloud(v, activeCloud.deletedIds)
+            )
+            .slice(0, 4);
+          setSlugVideo(fallbackCloudVideo);
+          setSlugRelated(relatedFromCloud);
+          setPlayingVideoId(fallbackCloudVideo.id);
+          return;
+        }
         setSlugVideo(null);
         setSlugNotFound(true);
       })
@@ -323,7 +392,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [routeSlug]);
+  }, [cloudState, routeSlug]);
 
   // Dynamically sync <title>, <meta description>, og tags, and VideoObject JSON-LD schema
   useEffect(() => {
@@ -409,18 +478,40 @@ export default function App() {
         const res = await fetch(`/api/videos?${params.toString()}`);
         if (!res.ok) throw new Error('Failed to load videos');
         const data = (await res.json()) as VideosApiResponse;
+        const activeCloud = cloudStateRef.current;
 
         setVideos((prev) => {
-          if (!append) return data.videos;
+          if (!append) {
+            return mergeVideosWithCloud(data.videos, activeCloud, {
+              prependCloud: true,
+              category: effectiveCategory,
+              search: debouncedSearch,
+            });
+          }
+          const mergedChunk = mergeVideosWithCloud(data.videos, activeCloud);
           const existingIds = new Set(prev.map((v) => v.id));
-          return [...prev, ...data.videos.filter((v) => !existingIds.has(v.id))];
+          return [...prev, ...mergedChunk.filter((v) => !existingIds.has(v.id))];
         });
         setPage(data.page);
         setTotalPages(append && data.videos.length === 0 ? data.page : data.totalPages);
         setTotalItems(data.totalItems);
       } catch {
         if (!append) {
-          setFetchError('Connection issue while loading videos.');
+          const activeCloud = cloudStateRef.current;
+          if (activeCloud.cloudVideos.length > 0) {
+            const effectiveCategory =
+              activeTab === 'for-you' ? 'all' : selectedCategory === 'for-you' ? 'all' : selectedCategory;
+            const fallbackMerged = mergeVideosWithCloud([], activeCloud, {
+              prependCloud: true,
+              category: effectiveCategory,
+              search: debouncedSearch,
+            });
+            setVideos(fallbackMerged);
+            setTotalItems(fallbackMerged.length);
+            setTotalPages(1);
+          } else {
+            setFetchError('Connection issue while loading videos.');
+          }
         }
       } finally {
         setLoading(false);
@@ -430,6 +521,21 @@ export default function App() {
     },
     [activeTab, debouncedSearch, selectedCategory, shuffleSeed]
   );
+
+  // Re-merge visible feed whenever cloud state updates (e.g. initial Firestore fetch completes)
+  useEffect(() => {
+    if (routeSlug || activeTab === 'shorts' || activeTab === 'saved') return;
+    const effectiveCategory =
+      activeTab === 'for-you' ? 'all' : selectedCategory === 'for-you' ? 'all' : selectedCategory;
+    setVideos((prev) => {
+      if (prev.length === 0 && cloudState.cloudVideos.length === 0) return prev;
+      return mergeVideosWithCloud(prev, cloudState, {
+        prependCloud: true,
+        category: effectiveCategory,
+        search: debouncedSearch,
+      });
+    });
+  }, [activeTab, cloudState, debouncedSearch, routeSlug, selectedCategory]);
 
   useEffect(() => {
     if (!routeSlug && (activeTab === 'home' || activeTab === 'for-you')) {
@@ -473,7 +579,14 @@ export default function App() {
       .then((data) => {
         if (cancelled) return;
         lastShortsSeedRef.current = shuffleSeed;
-        setShorts(data.shorts || []);
+        const deleted = cloudStateRef.current.deletedIds;
+        setShorts(
+          (data.shorts || []).filter(
+            (s) =>
+              !deleted.has(s.id) &&
+              !(s.youtubeId && (deleted.has(s.youtubeId) || deleted.has(`yt-${s.youtubeId}`)))
+          )
+        );
       })
       .catch(() => {
         // allow retry
@@ -675,6 +788,10 @@ export default function App() {
           setAdminToken(null);
           return;
         }
+
+        // Persist tombstone in Firestore so deletion survives GitHub pushes and server restarts
+        await markVideoDeletedInCloud(video);
+
         const res = await fetch(`/api/videos/${encodeURIComponent(video.id)}`, {
           method: 'DELETE',
           headers: { Authorization: `Bearer ${freshToken}` },
@@ -684,11 +801,27 @@ export default function App() {
           setAdminNotice({ kind: 'error', text: 'Admin authorization required. Sign in via + Studio.' });
           return;
         }
-        if (!res.ok) {
+        if (!res.ok && res.status !== 404) {
           const data = (await res.json().catch(() => null)) as { error?: string } | null;
           setAdminNotice({ kind: 'error', text: data?.error || 'Could not delete video from server.' });
           return;
         }
+
+        setCloudState((prev) => {
+          const nextDeleted = new Set(prev.deletedIds);
+          nextDeleted.add(video.id);
+          if (video.youtubeId) {
+            nextDeleted.add(video.youtubeId);
+            nextDeleted.add(`yt-${video.youtubeId}`);
+          }
+          const nextCloudIds = new Set(prev.cloudVideoIds);
+          nextCloudIds.delete(video.id);
+          return {
+            cloudVideos: prev.cloudVideos.filter((v) => v.id !== video.id),
+            deletedIds: nextDeleted,
+            cloudVideoIds: nextCloudIds,
+          };
+        });
 
         if (playingVideoId === video.id) {
           setPlayingVideoId(null);
@@ -696,12 +829,12 @@ export default function App() {
         setVideos((prev) => prev.filter((v) => v.id !== video.id));
         setSlugRelated((prev) => prev.filter((v) => v.id !== video.id));
         setTotalItems((prev) => Math.max(0, prev - 1));
-        setAdminNotice({ kind: 'success', text: `Permanently deleted "${video.title}".` });
+        setAdminNotice({ kind: 'success', text: `Permanently deleted "${video.title}" (cloud + server).` });
         if (routeSlug && slugVideo?.id === video.id) {
           navigateToHome('home');
         }
       } catch {
-        setAdminNotice({ kind: 'error', text: 'Network error while deleting video.' });
+        setAdminNotice({ kind: 'error', text: 'Error while deleting video from cloud/server.' });
       }
     },
     [adminToken, adminVerified, navigateToHome, playingVideoId, routeSlug, setAdminToken, slugVideo]
@@ -1235,18 +1368,29 @@ export default function App() {
           void fetchPublicBootstrap();
         }}
         onCatalogUpdated={() => {
-          lastShortsSeedRef.current = null;
-          if (shuffleSeed !== 0) {
-            setShuffleSeed(0);
-          } else {
-            void fetchVideos(1, false, 0);
-          }
-          fetch('/api/shorts?seed=0')
-            .then((r) => (r.ok ? r.json() : null))
-            .then((data: ShortsApiResponse | null) => {
-              if (data?.shorts) setShorts(data.shorts);
-            })
-            .catch(() => {});
+          void refreshCloudState().then(() => {
+            lastShortsSeedRef.current = null;
+            if (shuffleSeed !== 0) {
+              setShuffleSeed(0);
+            } else {
+              void fetchVideos(1, false, 0);
+            }
+            fetch('/api/shorts?seed=0')
+              .then((r) => (r.ok ? r.json() : null))
+              .then((data: ShortsApiResponse | null) => {
+                if (data?.shorts) {
+                  const deleted = cloudStateRef.current.deletedIds;
+                  setShorts(
+                    data.shorts.filter(
+                      (s) =>
+                        !deleted.has(s.id) &&
+                        !(s.youtubeId && (deleted.has(s.youtubeId) || deleted.has(`yt-${s.youtubeId}`)))
+                    )
+                  );
+                }
+              })
+              .catch(() => {});
+          });
         }}
       />
     </div>

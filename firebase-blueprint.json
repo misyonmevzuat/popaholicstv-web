@@ -34,12 +34,199 @@
         }
       },
       "required": ["uid", "email", "role", "createdAt", "updatedAt"]
+    },
+    "CloudVideo": {
+      "title": "CloudVideo",
+      "description": "Cloud-persisted video embed entry created, edited, or pinned via + Studio so it survives GitHub pushes and server restarts.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique catalog document ID matching ^[a-zA-Z0-9_\\-]+$.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "wpId": {
+          "type": "number",
+          "description": "Numeric timestamp or legacy WordPress post ID."
+        },
+        "youtubeId": {
+          "type": "string",
+          "description": "11-character YouTube ID or empty string for non-YouTube embeds.",
+          "maxLength": 64
+        },
+        "platform": {
+          "type": "string",
+          "enum": [
+            "youtube",
+            "tiktok",
+            "instagram",
+            "facebook",
+            "twitter",
+            "reddit",
+            "rumble",
+            "pinterest",
+            "twitch",
+            "vk",
+            "vimeo",
+            "dailymotion",
+            "direct",
+            "iframe"
+          ],
+          "description": "Source embed platform."
+        },
+        "embedUrl": {
+          "type": "string",
+          "description": "Normalized iframe or direct media URL.",
+          "maxLength": 2000
+        },
+        "customThumbnailUrl": {
+          "type": "string",
+          "description": "Optional admin-specified thumbnail URL or empty string.",
+          "maxLength": 2000
+        },
+        "slug": {
+          "type": "string",
+          "description": "URL permalink slug for /{slug}/ routing.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "description": "Video display title.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "description": {
+          "type": "string",
+          "description": "SEO meta description or empty string.",
+          "maxLength": 600
+        },
+        "category": {
+          "type": "string",
+          "enum": ["blackheads", "cysts", "acne", "spa", "pores"],
+          "description": "Primary skincare category."
+        },
+        "categoryLabel": {
+          "type": "string",
+          "description": "Human-readable category label.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "publishedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO publication timestamp.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "sourceUrl": {
+          "type": "string",
+          "description": "Original video source URL.",
+          "maxLength": 2000
+        },
+        "thumbnailUrl": {
+          "type": "string",
+          "description": "Poster thumbnail URL.",
+          "maxLength": 2000
+        },
+        "channelHint": {
+          "type": "string",
+          "description": "Source channel or platform label.",
+          "maxLength": 100
+        },
+        "tags": {
+          "type": "array",
+          "description": "Bounded list of up to 10 keyword tags."
+        },
+        "isShort": {
+          "type": "boolean",
+          "description": "Whether the item represents vertical short-form video."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Whether the video is pinned to the top of the home feed."
+        },
+        "viewCount": {
+          "type": "number",
+          "description": "Non-negative baseline view counter."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when cloud video record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when cloud video record was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "wpId",
+        "youtubeId",
+        "platform",
+        "embedUrl",
+        "customThumbnailUrl",
+        "slug",
+        "title",
+        "description",
+        "category",
+        "categoryLabel",
+        "publishedAt",
+        "sourceUrl",
+        "thumbnailUrl",
+        "channelHint",
+        "tags",
+        "isShort",
+        "pinned",
+        "viewCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DeletedVideo": {
+      "title": "DeletedVideo",
+      "description": "Tombstone entry recording a permanently deleted catalog video ID across deployments.",
+      "type": "object",
+      "properties": {
+        "videoId": {
+          "type": "string",
+          "description": "Deleted video ID matching ^[a-zA-Z0-9_\\-]+$.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deletedByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the administrator who deleted the video.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deletedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the deletion occurred."
+        }
+      },
+      "required": ["videoId", "deletedByUid", "deletedAt"]
     }
   },
   "firestore": {
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminUser" },
       "description": "Protected registry of authorized + Studio administrator accounts."
+    },
+    "/cloud_videos/{videoId}": {
+      "schema": { "$ref": "#/entities/CloudVideo" },
+      "description": "Publicly readable, admin-writable collection of cloud-persisted embed videos."
+    },
+    "/deleted_videos/{videoId}": {
+      "schema": { "$ref": "#/entities/DeletedVideo" },
+      "description": "Publicly readable, admin-writable tombstone registry for deleted videos."
     }
   }
 }
