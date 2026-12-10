@@ -27,49 +27,49 @@ interface VideoCardProps {
 const WARM_PASTEL_THEMES = [
   {
     panelBg: 'bg-[#FFE6D1] dark:bg-[#291E16]',
-    cardBorder: 'border-[#DF8A43] dark:border-[#C27A3E]',
+    cardBorder: 'border-[#D9772B] dark:border-[#DF8A43]',
     topBorder: 'border-t border-[#F4C9A4] dark:border-[#423022]',
     actionDivider: 'border-[#EAB98F]/70 dark:border-white/10',
   },
   {
     panelBg: 'bg-[#FFDCE4] dark:bg-[#2B1A20]',
-    cardBorder: 'border-[#DE6B8A] dark:border-[#C25C79]',
+    cardBorder: 'border-[#D64E74] dark:border-[#DE6B8A]',
     topBorder: 'border-t border-[#F4BAC7] dark:border-[#442831]',
     actionDivider: 'border-[#EAA6B6]/70 dark:border-white/10',
   },
   {
     panelBg: 'bg-[#FFF0C4] dark:bg-[#272315]',
-    cardBorder: 'border-[#D4A42B] dark:border-[#BD9232]',
+    cardBorder: 'border-[#C9931B] dark:border-[#D9AA34]',
     topBorder: 'border-t border-[#EED794] dark:border-[#3F3821]',
     actionDivider: 'border-[#E2C67C]/70 dark:border-white/10',
   },
   {
     panelBg: 'bg-[#FFE0D5] dark:bg-[#2B1C18]',
-    cardBorder: 'border-[#DF7857] dark:border-[#C2684B]',
+    cardBorder: 'border-[#D95F3B] dark:border-[#E07A5B]',
     topBorder: 'border-t border-[#F4BFAE] dark:border-[#452C25]',
     actionDivider: 'border-[#EAAC98]/70 dark:border-white/10',
   },
   {
     panelBg: 'bg-[#ECE0FF] dark:bg-[#221B2E]',
-    cardBorder: 'border-[#9B6FE3] dark:border-[#8C64CC]',
+    cardBorder: 'border-[#8A56DB] dark:border-[#A278E6]',
     topBorder: 'border-t border-[#D6C1F5] dark:border-[#362B4A]',
     actionDivider: 'border-[#C7AEEC]/70 dark:border-white/10',
   },
   {
     panelBg: 'bg-[#DCF2D9] dark:bg-[#19261B]',
-    cardBorder: 'border-[#64B05E] dark:border-[#559651]',
+    cardBorder: 'border-[#4D9E47] dark:border-[#66B560]',
     topBorder: 'border-t border-[#BCE0B7] dark:border-[#293E2C]',
     actionDivider: 'border-[#A7D3A1]/70 dark:border-white/10',
   },
   {
     panelBg: 'bg-[#F5E6D3] dark:bg-[#251F19]',
-    cardBorder: 'border-[#BA8A54] dark:border-[#A3794B]',
+    cardBorder: 'border-[#A87740] dark:border-[#BF8F58]',
     topBorder: 'border-t border-[#E2CBB0] dark:border-[#3B3127]',
     actionDivider: 'border-[#D5BA9B]/70 dark:border-white/10',
   },
   {
     panelBg: 'bg-[#FFEBD2] dark:bg-[#292117]',
-    cardBorder: 'border-[#DB953E] dark:border-[#BF8238]',
+    cardBorder: 'border-[#D48224] dark:border-[#E09943]',
     topBorder: 'border-t border-[#F3D1A7] dark:border-[#423424]',
     actionDivider: 'border-[#E8BF8E]/70 dark:border-white/10',
   },
@@ -227,7 +227,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   return (
     <article
       ref={cardRef}
-      className={`scroll-mt-[76px] rounded-2xl bg-white dark:bg-[#151921] border-2 ${cardTheme.cardBorder} overflow-hidden shadow-xs transition-colors`}
+      className={`scroll-mt-[76px] rounded-2xl bg-white dark:bg-[#151921] border-[3px] ${cardTheme.cardBorder} overflow-hidden shadow-sm transition-colors`}
     >
       {/* Inline Multi-Platform Video Player / Thumbnail Slot */}
       <div className={playerFrameClass}>
