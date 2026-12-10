@@ -1,8 +1,11 @@
 import { initializeApp } from 'firebase/app';
 import {
   GoogleAuthProvider,
-  getAuth,
+  browserPopupRedirectResolver,
+  browserSessionPersistence,
   getRedirectResult,
+  inMemoryPersistence,
+  initializeAuth,
   onIdTokenChanged,
   signInWithPopup,
   signInWithRedirect,
@@ -15,9 +18,19 @@ import firebaseConfig from '../firebase-applet-config.json';
 const app = initializeApp(firebaseConfig);
 
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-export const auth = getAuth(app);
-export const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: 'select_account' });
+export const auth = initializeAuth(app, {
+  persistence: [browserSessionPersistence, inMemoryPersistence],
+  popupRedirectResolver: browserPopupRedirectResolver,
+});
+
+const REDIRECT_PENDING_KEY = 'popaholics_google_redirect_pending';
+let explicitAuthSessionActive = false;
+
+function createGoogleAccountPickerProvider(): GoogleAuthProvider {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  return provider;
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -92,21 +105,62 @@ export function isEmbeddedInIframe(): boolean {
   }
 }
 
+export function consumeGoogleRedirectPendingFlag(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const pending = window.sessionStorage.getItem(REDIRECT_PENDING_KEY) === '1';
+    if (pending) {
+      window.sessionStorage.removeItem(REDIRECT_PENDING_KEY);
+      explicitAuthSessionActive = true;
+    }
+    return pending;
+  } catch {
+    return false;
+  }
+}
+
+export function isExplicitAuthSessionActive(): boolean {
+  return explicitAuthSessionActive;
+}
+
 export async function signInWithGooglePopup(): Promise<User> {
-  const credential = await signInWithPopup(auth, googleProvider);
-  return credential.user;
+  explicitAuthSessionActive = true;
+  try {
+    const credential = await signInWithPopup(auth, createGoogleAccountPickerProvider());
+    return credential.user;
+  } catch (err) {
+    if (!auth.currentUser) {
+      explicitAuthSessionActive = false;
+    }
+    throw err;
+  }
 }
 
 export async function signInWithGoogleRedirect(): Promise<void> {
-  await signInWithRedirect(auth, googleProvider);
+  try {
+    window.sessionStorage.setItem(REDIRECT_PENDING_KEY, '1');
+  } catch {
+    // ignore storage errors
+  }
+  explicitAuthSessionActive = true;
+  await signInWithRedirect(auth, createGoogleAccountPickerProvider());
 }
 
 export async function resolveGoogleRedirectResult(): Promise<User | null> {
   const result = await getRedirectResult(auth);
+  if (result?.user) {
+    explicitAuthSessionActive = true;
+  }
   return result?.user ?? null;
 }
 
 export async function signOutGoogle(): Promise<void> {
+  explicitAuthSessionActive = false;
+  try {
+    window.sessionStorage.removeItem(REDIRECT_PENDING_KEY);
+  } catch {
+    // ignore storage errors
+  }
   await signOut(auth);
 }
 

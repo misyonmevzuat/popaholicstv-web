@@ -452,9 +452,10 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
               return;
             }
             onSetAdminToken(null);
+            await signOutGoogle().catch(() => {});
             setAuthError(
               data.email
-                ? `"${data.email}" hesabı + Studio yöneticisi olarak yetkili değil.`
+                ? `"${data.email}" hesabı + Studio yöneticisi olarak yetkili değil. Lütfen yetkili Google hesabını seçin.`
                 : `Google oturumu doğrulanamadı (${data.reason || 'unauthorized'}).`
             );
             return;
@@ -525,6 +526,7 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
       setAuthStatus(data);
       if (!data.authorized) {
         onSetAdminToken(null);
+        await signOutGoogle().catch(() => {});
         if (data.reason === 'token_invalid' || data.reason === 'token_expired') {
           setAuthError(
             `Sunucu Google oturum jetonunu doğrulayamadı (${data.reason}). Sayfayı yenileyip tekrar deneyin.`
@@ -534,7 +536,7 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
         } else {
           setAuthError(
             data.email
-              ? `"${data.email}" hesabı + Studio yöneticisi olarak yetkili değil.`
+              ? `"${data.email}" hesabı + Studio yöneticisi olarak yetkili değil. Lütfen yetkili Google hesabını seçin.`
               : 'Bu Google hesabı yönetici olarak yetkilendirilmemiş.'
           );
         }
@@ -1746,7 +1748,7 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
                   Google ile Yönetici Girişi
                 </h3>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-                  Video yönetimi, kalıcı silme, Ad Manager ve SEO ayarları için yetkili Google hesabınızla giriş yapın.
+                  Giriş yaparken hangi Google hesabını kullanacağınız sorulur; otomatik giriş yapılmaz.
                 </p>
               </div>
 
@@ -1807,10 +1809,10 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
                   )}
                   <span>
                     {authLoading
-                      ? 'Google Hesabına Bağlanılıyor...'
+                      ? 'Google Hesap Seçimi Açılıyor...'
                       : signedInEmail
-                      ? 'Google Hesabını Değiştir'
-                      : 'Sign in with Google'}
+                      ? 'Farklı Google Hesabı Seç'
+                      : 'Google Hesabı Seç ve Giriş Yap'}
                   </span>
                 </button>
 

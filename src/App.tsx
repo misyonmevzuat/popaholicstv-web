@@ -23,6 +23,8 @@ import { usePersonalization } from './hooks/usePersonalization';
 import { useTheme } from './hooks/useTheme';
 import {
   auth,
+  consumeGoogleRedirectPendingFlag,
+  isExplicitAuthSessionActive,
   onIdTokenChanged,
   resolveGoogleRedirectResult,
   signOutGoogle,
@@ -196,7 +198,11 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    void resolveGoogleRedirectResult().catch(() => null);
+    const isRedirectReturn = consumeGoogleRedirectPendingFlag();
+    if (isRedirectReturn) {
+      setShowStudioModal(true);
+      void resolveGoogleRedirectResult().catch(() => null);
+    }
 
     const unsubscribe = onIdTokenChanged(auth, async (user) => {
       if (!active) return;
@@ -204,6 +210,14 @@ export default function App() {
         setAdminTokenState(null);
         setAdminVerified(false);
         setAdminUserEmail(null);
+        return;
+      }
+
+      if (!isExplicitAuthSessionActive()) {
+        setAdminTokenState(null);
+        setAdminVerified(false);
+        setAdminUserEmail(null);
+        void signOutGoogle().catch(() => {});
         return;
       }
 
