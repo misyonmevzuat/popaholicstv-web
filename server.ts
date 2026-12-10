@@ -1,6 +1,26 @@
 import crypto from 'crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import {
+  getApp as getClientApp,
+  getApps as getClientApps,
+  initializeApp as initializeClientApp,
+} from 'firebase/app';
+import {
+  collection as fsCollection,
+  documentId as fsDocumentId,
+  getDocs as getClientDocs,
+  getFirestore as getClientFirestore,
+  limit as fsLimit,
+  orderBy as fsOrderBy,
+  query as fsQuery,
+  startAfter as fsStartAfter,
+  type DocumentData,
+  type Firestore,
+  type Query,
+  type QueryDocumentSnapshot,
+  type QuerySnapshot,
+} from 'firebase/firestore';
+import {
   getApp as getAdminApp,
   getApps as getAdminApps,
   initializeApp as initializeAdminApp,
@@ -141,25 +161,212 @@ const FIREBASE_CONFIG_FILE = path.resolve(process.cwd(), 'firebase-applet-config
 
 const PRIMARY_ADMIN_EMAIL = 'isabilginctb@gmail.com';
 
-function loadFirebaseProjectId(): string {
+interface FirebaseAppletConfig {
+  projectId?: string;
+  appId?: string;
+  apiKey?: string;
+  authDomain?: string;
+  firestoreDatabaseId?: string;
+  storageBucket?: string;
+  messagingSenderId?: string;
+}
+
+function loadFirebaseAppletConfig(): FirebaseAppletConfig | null {
   try {
-    if (!fs.existsSync(FIREBASE_CONFIG_FILE)) return '';
-    const parsed = JSON.parse(fs.readFileSync(FIREBASE_CONFIG_FILE, 'utf8')) as {
-      projectId?: unknown;
-    };
+    if (!fs.existsSync(FIREBASE_CONFIG_FILE)) return null;
+    const parsed = JSON.parse(fs.readFileSync(FIREBASE_CONFIG_FILE, 'utf8')) as FirebaseAppletConfig;
     const pid = typeof parsed.projectId === 'string' ? parsed.projectId.trim() : '';
-    return pid && pid !== 'remixed-project-id' ? pid : '';
+    if (!pid || pid === 'remixed-project-id') return null;
+    return parsed;
   } catch {
-    return '';
+    return null;
   }
 }
 
-const FIREBASE_PROJECT_ID = loadFirebaseProjectId();
+const FIREBASE_APPLET_CONFIG = loadFirebaseAppletConfig();
+const FIREBASE_PROJECT_ID = FIREBASE_APPLET_CONFIG?.projectId?.trim() || '';
 const firebaseAdminApp = FIREBASE_PROJECT_ID
   ? getAdminApps().length > 0
     ? getAdminApp()
     : initializeAdminApp({ projectId: FIREBASE_PROJECT_ID })
   : null;
+
+function getSitemapFirestore(): Firestore | null {
+  if (
+    !FIREBASE_APPLET_CONFIG?.apiKey ||
+    !FIREBASE_APPLET_CONFIG?.projectId ||
+    !FIREBASE_APPLET_CONFIG?.appId
+  ) {
+    return null;
+  }
+  const dbId =
+    typeof FIREBASE_APPLET_CONFIG.firestoreDatabaseId === 'string' &&
+    FIREBASE_APPLET_CONFIG.firestoreDatabaseId.trim() &&
+    FIREBASE_APPLET_CONFIG.firestoreDatabaseId !== 'remixed-firestore-database-id'
+      ? FIREBASE_APPLET_CONFIG.firestoreDatabaseId.trim()
+      : undefined;
+  const appName = 'sitemap-firestore-client';
+  const existing = getClientApps().find((a) => a.name === appName);
+  const clientApp = existing || initializeClientApp(FIREBASE_APPLET_CONFIG, appName);
+  return dbId ? getClientFirestore(clientApp, dbId) : getClientFirestore(clientApp);
+}
+
+const SITEMAP_FIRESTORE_DB = getSitemapFirestore();
+
+enum ServerFirestoreOperationType {
+  LIST = 'list',
+}
+
+interface CloudSitemapEntry {
+  id: string;
+  youtubeId: string;
+  slug: string;
+  publishedAt: string;
+  isShort: boolean;
+  pinned: boolean;
+}
+
+interface SitemapCloudSnapshot {
+  fetchedAt: number;
+  cloudVideos: CloudSitemapEntry[];
+  deletedIds: Set<string>;
+}
+
+const SITEMAP_CLOUD_PAGE_SIZE = 500;
+const SITEMAP_CLOUD_MAX_PAGES = 200; // Up to 100,000 documents via cursor pagination
+const SITEMAP_CLOUD_CACHE_TTL_MS = 30_000;
+
+let sitemapCloudCache: SitemapCloudSnapshot | null = null;
+let sitemapCloudInFlight: Promise<SitemapCloudSnapshot> | null = null;
+
+function logServerFirestoreError(
+  err: unknown,
+  operationType: ServerFirestoreOperationType,
+  collectionPath: string
+) {
+  const errInfo = {
+    error: err instanceof Error ? err.message : String(err),
+    operationType,
+    path: collectionPath,
+    authInfo: { userId: null },
+  };
+  console.error('Server Firestore Error:', JSON.stringify(errInfo));
+}
+
+async function fetchFirestoreDocsPaginated(
+  db: Firestore,
+  collectionName: string
+): Promise<QueryDocumentSnapshot<DocumentData>[]> {
+  const allDocs: QueryDocumentSnapshot<DocumentData>[] = [];
+  let lastDoc: QueryDocumentSnapshot<DocumentData> | null = null;
+
+  for (let pageIdx = 0; pageIdx < SITEMAP_CLOUD_MAX_PAGES; pageIdx++) {
+    const q: Query<DocumentData> = lastDoc
+      ? fsQuery(
+          fsCollection(db, collectionName),
+          fsOrderBy(fsDocumentId()),
+          fsStartAfter(lastDoc),
+          fsLimit(SITEMAP_CLOUD_PAGE_SIZE)
+        )
+      : fsQuery(
+          fsCollection(db, collectionName),
+          fsOrderBy(fsDocumentId()),
+          fsLimit(SITEMAP_CLOUD_PAGE_SIZE)
+        );
+    const snap: QuerySnapshot<DocumentData> = await getClientDocs(q);
+    allDocs.push(...snap.docs);
+    if (snap.docs.length < SITEMAP_CLOUD_PAGE_SIZE) break;
+    lastDoc = snap.docs[snap.docs.length - 1];
+  }
+
+  return allDocs;
+}
+
+async function fetchSitemapCloudSnapshot(forceRefresh = false): Promise<SitemapCloudSnapshot> {
+  if (!SITEMAP_FIRESTORE_DB) {
+    return { fetchedAt: Date.now(), cloudVideos: [], deletedIds: new Set<string>() };
+  }
+
+  if (
+    !forceRefresh &&
+    sitemapCloudCache &&
+    Date.now() - sitemapCloudCache.fetchedAt < SITEMAP_CLOUD_CACHE_TTL_MS
+  ) {
+    return sitemapCloudCache;
+  }
+
+  if (sitemapCloudInFlight) {
+    return sitemapCloudInFlight;
+  }
+
+  sitemapCloudInFlight = (async () => {
+    try {
+      let cloudDocs: QueryDocumentSnapshot<DocumentData>[] = [];
+      try {
+        cloudDocs = await fetchFirestoreDocsPaginated(SITEMAP_FIRESTORE_DB, 'cloud_videos');
+      } catch (err) {
+        logServerFirestoreError(err, ServerFirestoreOperationType.LIST, 'cloud_videos');
+        throw err;
+      }
+
+      let deletedDocs: QueryDocumentSnapshot<DocumentData>[] = [];
+      try {
+        deletedDocs = await fetchFirestoreDocsPaginated(SITEMAP_FIRESTORE_DB, 'deleted_videos');
+      } catch (err) {
+        logServerFirestoreError(err, ServerFirestoreOperationType.LIST, 'deleted_videos');
+        throw err;
+      }
+
+      const deletedIds = new Set<string>();
+      for (const docSnap of deletedDocs) {
+        const data = docSnap.data() as { videoId?: unknown };
+        const vid = typeof data.videoId === 'string' && data.videoId ? data.videoId : docSnap.id;
+        if (vid) deletedIds.add(vid);
+      }
+
+      const cloudVideos: CloudSitemapEntry[] = [];
+      for (const docSnap of cloudDocs) {
+        const data = docSnap.data() as Record<string, unknown>;
+        const slug = typeof data.slug === 'string' ? data.slug.trim() : '';
+        if (!slug) continue;
+        const id = typeof data.id === 'string' && data.id ? data.id : docSnap.id;
+        const youtubeId = typeof data.youtubeId === 'string' ? data.youtubeId.trim() : '';
+        const publishedAt =
+          typeof data.publishedAt === 'string' && data.publishedAt
+            ? data.publishedAt
+            : new Date().toISOString();
+        cloudVideos.push({
+          id,
+          youtubeId,
+          slug,
+          publishedAt,
+          isShort: Boolean(data.isShort),
+          pinned: Boolean(data.pinned),
+        });
+      }
+
+      const snapshot: SitemapCloudSnapshot = {
+        fetchedAt: Date.now(),
+        cloudVideos,
+        deletedIds,
+      };
+      sitemapCloudCache = snapshot;
+      return snapshot;
+    } catch {
+      return (
+        sitemapCloudCache || {
+          fetchedAt: Date.now(),
+          cloudVideos: [],
+          deletedIds: new Set<string>(),
+        }
+      );
+    } finally {
+      sitemapCloudInFlight = null;
+    }
+  })();
+
+  return sitemapCloudInFlight;
+}
 
 const YT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
@@ -791,6 +998,7 @@ function loadCatalog() {
 function saveCatalog() {
   writeJsonAtomic(VIDEOS_FILE, catalogStore.videos);
   writeJsonAtomic(CATALOG_FILE, catalogStore);
+  sitemapCloudCache = null;
 }
 
 function deleteVideoFromStore(rawId: unknown): {
@@ -3063,16 +3271,77 @@ async function startServer() {
     res.json({ id: adId, views: inFeed.views, clicks: inFeed.clicks });
   });
 
-  app.get('/sitemap.xml', (req, res) => {
+  app.get('/sitemap.xml', async (req, res) => {
     const origin = getPublicOrigin(req);
+    const forceRefresh = req.query.fresh === '1' || req.query.nocache === '1';
+    const cloudSnapshot = await fetchSitemapCloudSnapshot(forceRefresh);
+    const { cloudVideos, deletedIds } = cloudSnapshot;
+
+    const isDeleted = (id: string, youtubeId?: string): boolean => {
+      if (deletedIds.size === 0) return false;
+      if (id && deletedIds.has(id)) return true;
+      if (youtubeId) {
+        if (deletedIds.has(youtubeId)) return true;
+        if (deletedIds.has(`yt-${youtubeId}`)) return true;
+      }
+      return false;
+    };
+
+    const mergedById = new Map<
+      string,
+      { id: string; slug: string; publishedAt: string; pinned: boolean }
+    >();
+
+    for (const v of catalogStore.videos) {
+      if (v.isShort) continue;
+      if (isDeleted(v.id, v.youtubeId)) continue;
+      const cleanSlug = (v.slug || '').replace(/^\/+|\/+$/g, '');
+      if (!cleanSlug) continue;
+      mergedById.set(v.id, {
+        id: v.id,
+        slug: cleanSlug,
+        publishedAt: v.publishedAt || '',
+        pinned: Boolean(v.pinned),
+      });
+    }
+
+    for (const cv of cloudVideos) {
+      if (cv.isShort) continue;
+      if (isDeleted(cv.id, cv.youtubeId)) continue;
+      const cleanSlug = cv.slug.replace(/^\/+|\/+$/g, '');
+      if (!cleanSlug) continue;
+      mergedById.set(cv.id, {
+        id: cv.id,
+        slug: cleanSlug,
+        publishedAt: cv.publishedAt || '',
+        pinned: cv.pinned,
+      });
+    }
+
+    const sortedItems = Array.from(mergedById.values()).sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      return b.publishedAt.localeCompare(a.publishedAt);
+    });
+
+    const seenSlugs = new Set<string>();
+    const uniqueVideos: Array<{ slug: string; publishedAt: string }> = [];
+    for (const item of sortedItems) {
+      if (seenSlugs.has(item.slug)) continue;
+      seenSlugs.add(item.slug);
+      uniqueVideos.push(item);
+      if (uniqueVideos.length >= 49_999) break;
+    }
+
+    const today = new Date().toISOString().slice(0, 10);
     const urls = [
       `  <url>\n    <loc>${escapeXml(`${origin}/`)}</loc>\n    <changefreq>daily</changefreq>\n    <priority>1.0</priority>\n  </url>`,
-      ...catalogStore.videos.map((v) => {
-        const lastmod = v.publishedAt ? v.publishedAt.slice(0, 10) : new Date().toISOString().slice(0, 10);
+      ...uniqueVideos.map((v) => {
+        const lastmod = v.publishedAt ? v.publishedAt.slice(0, 10) : today;
         return `  <url>\n    <loc>${escapeXml(`${origin}/${v.slug}/`)}</loc>\n    <lastmod>${escapeXml(lastmod)}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>`;
       }),
     ];
     const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>`;
+    res.setHeader('Cache-Control', 'public, max-age=30');
     res.type('application/xml').send(xml);
   });
 
