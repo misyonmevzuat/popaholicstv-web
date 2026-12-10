@@ -1041,8 +1041,8 @@ export default function App() {
             />
           </div>
         ) : (
-          /* Centered Symmetrical 3-Column Layout: 300px + 30px + 640px + 30px + 300px = 1300px <= 1320px */
-          <div className="max-w-[1320px] mx-auto px-4 pt-6 pb-8 flex justify-center items-start gap-[30px]">
+          /* Centered Symmetrical 3-Column Layout: 300px + 14px + 660px + 14px + 300px = 1288px (fits 1320px - 32px px-4) */
+          <div className="max-w-[1320px] mx-auto px-4 pt-6 pb-8 flex justify-center items-start gap-3.5">
             {/* Left Sidebar: 2 Calm Sticky 300x250 Ad Boxes (hidden below 1280px) */}
             <div className="hidden xl:flex flex-col gap-5 w-[300px] shrink-0 sticky top-[80px] self-start">
               <SidebarAdBox
@@ -1057,8 +1057,8 @@ export default function App() {
               />
             </div>
 
-            {/* Center Column: Main Video Feed (640px desktop, full width < 1280px) */}
-            <div className="w-full max-w-[640px] shrink-0 space-y-5">
+            {/* Center Column: Main Video Feed (up to 660px desktop, full width < 1280px) */}
+            <div className="w-full max-w-[660px] xl:flex-1 xl:min-w-0 space-y-5">
               {routeSlug ? (
                 /* Dedicated Root-Level /{slug}/ Video Page */
                 <div className="space-y-5">

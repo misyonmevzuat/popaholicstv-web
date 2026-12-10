@@ -234,10 +234,24 @@ interface SitemapCloudSnapshot {
 
 const SITEMAP_CLOUD_PAGE_SIZE = 500;
 const SITEMAP_CLOUD_MAX_PAGES = 200; // Up to 100,000 documents via cursor pagination
-const SITEMAP_CLOUD_CACHE_TTL_MS = 30_000;
+const SITEMAP_CLOUD_CACHE_TTL_MS = 15 * 60_000; // 15 minutes
+const SITEMAP_QUOTA_COOLDOWN_MS = 15 * 60_000;
 
 let sitemapCloudCache: SitemapCloudSnapshot | null = null;
 let sitemapCloudInFlight: Promise<SitemapCloudSnapshot> | null = null;
+let sitemapQuotaCooldownUntil = 0;
+
+function isServerQuotaExceededError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: unknown }).code;
+  if (code === 'resource-exhausted') return true;
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    msg.includes('quota limit exceeded') ||
+    msg.includes('quota exceeded') ||
+    msg.includes('resource-exhausted')
+  );
+}
 
 function logServerFirestoreError(
   err: unknown,
@@ -295,6 +309,16 @@ async function fetchSitemapCloudSnapshot(forceRefresh = false): Promise<SitemapC
     return sitemapCloudCache;
   }
 
+  if (Date.now() < sitemapQuotaCooldownUntil) {
+    return (
+      sitemapCloudCache || {
+        fetchedAt: Date.now(),
+        cloudVideos: [],
+        deletedIds: new Set<string>(),
+      }
+    );
+  }
+
   if (sitemapCloudInFlight) {
     return sitemapCloudInFlight;
   }
@@ -305,6 +329,11 @@ async function fetchSitemapCloudSnapshot(forceRefresh = false): Promise<SitemapC
       try {
         cloudDocs = await fetchFirestoreDocsPaginated(SITEMAP_FIRESTORE_DB, 'cloud_videos');
       } catch (err) {
+        if (isServerQuotaExceededError(err)) {
+          sitemapQuotaCooldownUntil = Date.now() + SITEMAP_QUOTA_COOLDOWN_MS;
+          console.warn('[sitemap] Firestore daily quota exhausted; falling back to disk/cached catalog for 15m.');
+          throw err;
+        }
         logServerFirestoreError(err, ServerFirestoreOperationType.LIST, 'cloud_videos');
         throw err;
       }
@@ -313,9 +342,16 @@ async function fetchSitemapCloudSnapshot(forceRefresh = false): Promise<SitemapC
       try {
         deletedDocs = await fetchFirestoreDocsPaginated(SITEMAP_FIRESTORE_DB, 'deleted_videos');
       } catch (err) {
+        if (isServerQuotaExceededError(err)) {
+          sitemapQuotaCooldownUntil = Date.now() + SITEMAP_QUOTA_COOLDOWN_MS;
+          console.warn('[sitemap] Firestore daily quota exhausted; falling back to disk/cached catalog for 15m.');
+          throw err;
+        }
         logServerFirestoreError(err, ServerFirestoreOperationType.LIST, 'deleted_videos');
         throw err;
       }
+
+      sitemapQuotaCooldownUntil = 0;
 
       const deletedIds = new Set<string>();
       for (const docSnap of deletedDocs) {
@@ -3341,7 +3377,7 @@ async function startServer() {
       }),
     ];
     const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>`;
-    res.setHeader('Cache-Control', 'public, max-age=30');
+    res.setHeader('Cache-Control', 'public, max-age=300');
     res.type('application/xml').send(xml);
   });
 

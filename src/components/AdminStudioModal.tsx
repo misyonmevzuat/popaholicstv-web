@@ -284,6 +284,7 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
   const [savingEdit, setSavingEdit] = useState(false);
   const [cloudVideoIds, setCloudVideoIds] = useState<Set<string>>(() => new Set());
   const [cloudDeletedIds, setCloudDeletedIds] = useState<Set<string>>(() => new Set());
+  const [cloudQuotaExceeded, setCloudQuotaExceeded] = useState(false);
   const [syncingCloud, setSyncingCloud] = useState(false);
 
   // Verification state
@@ -363,6 +364,7 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
           cloudVideos: [] as VideoItem[],
           deletedIds: new Set<string>(),
           cloudVideoIds: new Set<string>(),
+          quotaExceeded: false,
         })),
       ]);
       if (res.status === 401) {
@@ -377,6 +379,7 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
       const mergedShorts = mergeShortsWithCloud(data.shorts || [], cloudState);
       setCloudVideoIds(cloudState.cloudVideoIds);
       setCloudDeletedIds(cloudState.deletedIds);
+      setCloudQuotaExceeded(Boolean(cloudState.quotaExceeded));
       setLibVideos(mergedVideos);
       setLibShorts(mergedShorts);
     } catch {
@@ -670,7 +673,10 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
         setErrorBanner(data.error || 'Could not add video.');
         return;
       }
-      const savedCloud = await saveCloudVideo(data.video, { knownDeletedIds: cloudDeletedIds });
+      const savedCloud = await saveCloudVideo(data.video, {
+        knownDeletedIds: cloudDeletedIds,
+        knownCloudIds: cloudVideoIds,
+      });
       setCloudVideoIds((prev) => {
         const next = new Set(prev);
         next.add(savedCloud.id);
@@ -1122,7 +1128,10 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
         updatedVideo = data.video;
       }
 
-      const cloudSaved = await saveCloudVideo(updatedVideo, { knownDeletedIds: cloudDeletedIds });
+      const cloudSaved = await saveCloudVideo(updatedVideo, {
+        knownDeletedIds: cloudDeletedIds,
+        knownCloudIds: cloudVideoIds,
+      });
       setCloudVideoIds((prev) => {
         const next = new Set(prev);
         next.add(cloudSaved.id);
@@ -1156,7 +1165,10 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
         updatedVideo = { ...video, pinned: nextPinned };
       }
       if (updatedVideo) {
-        const cloudSaved = await saveCloudVideo(updatedVideo, { knownDeletedIds: cloudDeletedIds });
+        const cloudSaved = await saveCloudVideo(updatedVideo, {
+          knownDeletedIds: cloudDeletedIds,
+          knownCloudIds: cloudVideoIds,
+        });
         setCloudVideoIds((prev) => {
           const next = new Set(prev);
           next.add(cloudSaved.id);
@@ -2077,7 +2089,21 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
                 </div>
               </div>
 
-              {!loadingLibrary && unsyncedCloudItems.length > 0 && (
+              {!loadingLibrary && cloudQuotaExceeded && (
+                <div className="flex items-start gap-2.5 rounded-xl border border-amber-300/60 dark:border-amber-800/60 bg-amber-50/90 dark:bg-amber-950/30 px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                  <div className="space-y-0.5">
+                    <p className="font-bold">
+                      Firestore günlük ücretsiz okuma kotası doldu — Yerel önbellek modu aktif
+                    </p>
+                    <p className="text-[11px] opacity-90">
+                      Site şu an yerel sunucu kataloğuyla sorunsuz çalışmaya devam ediyor. Bulut kotası günlük olarak otomatik sıfırlanır (veya Firebase Console üzerinden Blaze plana yükseltilebilir).
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {!loadingLibrary && !cloudQuotaExceeded && unsyncedCloudItems.length > 0 && (
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E07E33]/40 bg-[#E07E33]/10 dark:bg-[#E07E33]/15 px-4 py-3">
                   <div className="min-w-0 flex-1 space-y-0.5">
                     <p className="text-xs font-bold text-zinc-900 dark:text-zinc-50">

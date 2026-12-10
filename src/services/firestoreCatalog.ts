@@ -60,6 +60,7 @@ export interface CloudCatalogState {
   cloudVideos: VideoItem[];
   deletedIds: Set<string>;
   cloudVideoIds: Set<string>;
+  quotaExceeded?: boolean;
 }
 
 export function isValidFirestoreDocId(id: string): boolean {
@@ -200,6 +201,183 @@ function docToVideoItem(data: Record<string, unknown>, docId: string): VideoItem
 
 const CLOUD_PAGE_SIZE = 500;
 const CLOUD_MAX_PAGES = 20;
+const CLOUD_CATALOG_CACHE_KEY = 'popaholics_cloud_catalog_v1';
+const CLOUD_CATALOG_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
+const QUOTA_COOLDOWN_KEY = 'popaholics_firestore_quota_until';
+const QUOTA_COOLDOWN_MS = 15 * 60 * 1000;
+
+interface CachedCloudCatalogPayload {
+  cachedAt: number;
+  cloudVideos: VideoItem[];
+  deletedIds: string[];
+}
+
+let memoryCatalogCache: { cachedAt: number; state: CloudCatalogState } | null = null;
+let memoryQuotaCooldownUntil = 0;
+let cloudFetchInFlight: Promise<CloudCatalogState> | null = null;
+
+function createEmptyCloudState(quotaExceeded = false): CloudCatalogState {
+  return {
+    cloudVideos: [],
+    deletedIds: new Set<string>(),
+    cloudVideoIds: new Set<string>(),
+    quotaExceeded,
+  };
+}
+
+function isQuotaExceededError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: unknown }).code;
+  if (code === 'resource-exhausted') return true;
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    msg.includes('quota limit exceeded') ||
+    msg.includes('quota exceeded') ||
+    msg.includes('resource-exhausted')
+  );
+}
+
+function getQuotaCooldownUntil(): number {
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.localStorage.getItem(QUOTA_COOLDOWN_KEY);
+      const parsed = raw ? Number(raw) : 0;
+      if (Number.isFinite(parsed) && parsed > memoryQuotaCooldownUntil) {
+        memoryQuotaCooldownUntil = parsed;
+      }
+    } catch {
+      // ignore storage restrictions
+    }
+  }
+  return memoryQuotaCooldownUntil;
+}
+
+function markQuotaCooldown(): void {
+  const until = Date.now() + QUOTA_COOLDOWN_MS;
+  memoryQuotaCooldownUntil = until;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(QUOTA_COOLDOWN_KEY, String(until));
+    } catch {
+      // ignore storage restrictions
+    }
+  }
+}
+
+function clearQuotaCooldown(): void {
+  memoryQuotaCooldownUntil = 0;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.removeItem(QUOTA_COOLDOWN_KEY);
+    } catch {
+      // ignore storage restrictions
+    }
+  }
+}
+
+function readStoredCatalogCache(): { cachedAt: number; state: CloudCatalogState } | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(CLOUD_CATALOG_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedCloudCatalogPayload>;
+    if (
+      typeof parsed.cachedAt !== 'number' ||
+      !Array.isArray(parsed.cloudVideos) ||
+      !Array.isArray(parsed.deletedIds)
+    ) {
+      return null;
+    }
+    const deletedIds = new Set(parsed.deletedIds.filter((x): x is string => typeof x === 'string'));
+    const cloudVideos = parsed.cloudVideos.filter((v): v is VideoItem => Boolean(v && v.id && v.title));
+    const cloudVideoIds = new Set(cloudVideos.map((v) => v.id));
+    return {
+      cachedAt: parsed.cachedAt,
+      state: {
+        cloudVideos,
+        deletedIds,
+        cloudVideoIds,
+        quotaExceeded: false,
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredCatalogCache(state: CloudCatalogState): void {
+  const now = Date.now();
+  const normalized: CloudCatalogState = {
+    cloudVideos: state.cloudVideos,
+    deletedIds: new Set(state.deletedIds),
+    cloudVideoIds: new Set(state.cloudVideoIds),
+    quotaExceeded: false,
+  };
+  memoryCatalogCache = { cachedAt: now, state: normalized };
+  if (typeof window === 'undefined') return;
+  try {
+    const payload: CachedCloudCatalogPayload = {
+      cachedAt: now,
+      cloudVideos: normalized.cloudVideos,
+      deletedIds: Array.from(normalized.deletedIds),
+    };
+    window.localStorage.setItem(CLOUD_CATALOG_CACHE_KEY, JSON.stringify(payload));
+  } catch {
+    // ignore storage quota errors on localStorage
+  }
+}
+
+function getBestAvailableCachedState(): { cachedAt: number; state: CloudCatalogState } | null {
+  if (memoryCatalogCache) return memoryCatalogCache;
+  const stored = readStoredCatalogCache();
+  if (stored) {
+    memoryCatalogCache = stored;
+    return stored;
+  }
+  return null;
+}
+
+function updateCachedStateWithSavedVideos(videos: VideoItem[]): void {
+  const existing = getBestAvailableCachedState()?.state;
+  if (!existing) return;
+  const deletedIds = new Set(existing.deletedIds);
+  const byId = new Map<string, VideoItem>();
+  for (const v of existing.cloudVideos) {
+    byId.set(v.id, v);
+  }
+  for (const v of videos) {
+    deletedIds.delete(v.id);
+    if (v.youtubeId) {
+      deletedIds.delete(v.youtubeId);
+      deletedIds.delete(`yt-${v.youtubeId}`);
+    }
+    byId.set(v.id, v);
+  }
+  const cloudVideos = Array.from(byId.values()).sort((a, b) => {
+    if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+    return b.publishedAt.localeCompare(a.publishedAt);
+  });
+  writeStoredCatalogCache({
+    cloudVideos,
+    deletedIds,
+    cloudVideoIds: new Set(cloudVideos.map((v) => v.id)),
+  });
+}
+
+function updateCachedStateWithDeletedIds(ids: string[]): void {
+  const existing = getBestAvailableCachedState()?.state;
+  if (!existing) return;
+  const deletedIds = new Set(existing.deletedIds);
+  for (const id of ids) {
+    if (id) deletedIds.add(id);
+  }
+  const cloudVideos = existing.cloudVideos.filter((v) => !isVideoDeletedInCloud(v, deletedIds));
+  writeStoredCatalogCache({
+    cloudVideos,
+    deletedIds,
+    cloudVideoIds: new Set(cloudVideos.map((v) => v.id)),
+  });
+}
 
 async function fetchCollectionPaginated(
   collectionName: string
@@ -225,61 +403,121 @@ async function fetchCollectionPaginated(
   return allDocs;
 }
 
-export async function fetchCloudCatalogState(): Promise<CloudCatalogState> {
-  let cloudDocs: QueryDocumentSnapshot<DocumentData>[] = [];
-  try {
-    cloudDocs = await fetchCollectionPaginated('cloud_videos');
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'cloud_videos');
+export async function fetchCloudCatalogState(options?: {
+  forceRefresh?: boolean;
+}): Promise<CloudCatalogState> {
+  const forceRefresh = Boolean(options?.forceRefresh);
+  const now = Date.now();
+  const cached = getBestAvailableCachedState();
+
+  if (!forceRefresh && cached && now - cached.cachedAt < CLOUD_CATALOG_CACHE_TTL_MS) {
+    return cached.state;
   }
 
-  let deletedDocs: QueryDocumentSnapshot<DocumentData>[] = [];
-  try {
-    deletedDocs = await fetchCollectionPaginated('deleted_videos');
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'deleted_videos');
+  if (!forceRefresh && now < getQuotaCooldownUntil()) {
+    return cached ? { ...cached.state, quotaExceeded: true } : createEmptyCloudState(true);
   }
 
-  const deletedIds = new Set<string>();
-  for (const docSnap of deletedDocs) {
-    const data = docSnap.data() as { videoId?: unknown };
-    const vid = typeof data.videoId === 'string' && data.videoId ? data.videoId : docSnap.id;
-    if (vid) deletedIds.add(vid);
+  if (cloudFetchInFlight) {
+    return cloudFetchInFlight;
   }
 
-  const cloudVideos: VideoItem[] = [];
-  const cloudVideoIds = new Set<string>();
-  for (const docSnap of cloudDocs) {
-    const item = docToVideoItem(docSnap.data() as Record<string, unknown>, docSnap.id);
-    if (!item) continue;
-    if (isVideoDeletedInCloud(item, deletedIds)) continue;
-    cloudVideos.push(item);
-    cloudVideoIds.add(item.id);
-  }
+  cloudFetchInFlight = (async () => {
+    try {
+      let cloudDocs: QueryDocumentSnapshot<DocumentData>[] = [];
+      try {
+        cloudDocs = await fetchCollectionPaginated('cloud_videos');
+      } catch (err) {
+        if (isQuotaExceededError(err)) {
+          markQuotaCooldown();
+          return cached ? { ...cached.state, quotaExceeded: true } : createEmptyCloudState(true);
+        }
+        handleFirestoreError(err, OperationType.LIST, 'cloud_videos');
+      }
 
-  cloudVideos.sort((a, b) => {
-    if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
-    return b.publishedAt.localeCompare(a.publishedAt);
-  });
+      let deletedDocs: QueryDocumentSnapshot<DocumentData>[] = [];
+      try {
+        deletedDocs = await fetchCollectionPaginated('deleted_videos');
+      } catch (err) {
+        if (isQuotaExceededError(err)) {
+          markQuotaCooldown();
+          return cached ? { ...cached.state, quotaExceeded: true } : createEmptyCloudState(true);
+        }
+        handleFirestoreError(err, OperationType.LIST, 'deleted_videos');
+      }
 
-  return { cloudVideos, deletedIds, cloudVideoIds };
+      clearQuotaCooldown();
+
+      const deletedIds = new Set<string>();
+      for (const docSnap of deletedDocs) {
+        const data = docSnap.data() as { videoId?: unknown };
+        const vid = typeof data.videoId === 'string' && data.videoId ? data.videoId : docSnap.id;
+        if (vid) deletedIds.add(vid);
+      }
+
+      const cloudVideos: VideoItem[] = [];
+      const cloudVideoIds = new Set<string>();
+      for (const docSnap of cloudDocs) {
+        const item = docToVideoItem(docSnap.data() as Record<string, unknown>, docSnap.id);
+        if (!item) continue;
+        if (isVideoDeletedInCloud(item, deletedIds)) continue;
+        cloudVideos.push(item);
+        cloudVideoIds.add(item.id);
+      }
+
+      cloudVideos.sort((a, b) => {
+        if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+        return b.publishedAt.localeCompare(a.publishedAt);
+      });
+
+      const nextState: CloudCatalogState = {
+        cloudVideos,
+        deletedIds,
+        cloudVideoIds,
+        quotaExceeded: false,
+      };
+      writeStoredCatalogCache(nextState);
+      return nextState;
+    } finally {
+      cloudFetchInFlight = null;
+    }
+  })();
+
+  return cloudFetchInFlight;
 }
 
 export async function saveCloudVideo(
   video: VideoItem,
-  options?: { knownDeletedIds?: Set<string> }
+  options?: { knownDeletedIds?: Set<string>; knownCloudIds?: Set<string> }
 ): Promise<VideoItem> {
   const fields = toCloudVideoFields(video);
   const videoRef = doc(db, 'cloud_videos', fields.id);
 
   try {
-    const existingSnap = await getDoc(videoRef);
-    if (existingSnap.exists()) {
+    let shouldUpdate = Boolean(options?.knownCloudIds?.has(fields.id));
+    if (!shouldUpdate) {
+      const existingSnap = await getDoc(videoRef);
+      shouldUpdate = existingSnap.exists();
+    }
+    if (shouldUpdate) {
       const { id: _ignoredId, ...updatableFields } = fields;
-      await updateDoc(videoRef, {
-        ...updatableFields,
-        updatedAt: serverTimestamp(),
-      });
+      try {
+        await updateDoc(videoRef, {
+          ...updatableFields,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (updateErr) {
+        const errCode = (updateErr as { code?: unknown })?.code;
+        if (errCode === 'not-found') {
+          await setDoc(videoRef, {
+            ...fields,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          throw updateErr;
+        }
+      }
     } else {
       await setDoc(videoRef, {
         ...fields,
@@ -299,7 +537,7 @@ export async function saveCloudVideo(
     }
   }
 
-  return {
+  const savedItem: VideoItem = {
     ...video,
     id: fields.id,
     wpId: fields.wpId,
@@ -321,6 +559,8 @@ export async function saveCloudVideo(
     pinned: fields.pinned || undefined,
     viewCount: fields.viewCount,
   };
+  updateCachedStateWithSavedVideos([savedItem]);
+  return savedItem;
 }
 
 export async function saveCloudVideosBatch(
@@ -343,6 +583,7 @@ export async function saveCloudVideosBatch(
   }
 
   let savedCount = 0;
+  const savedItems: VideoItem[] = [];
   const CHUNK_SIZE = 180;
   for (let i = 0; i < videos.length; i += CHUNK_SIZE) {
     const slice = videos.slice(i, i + CHUNK_SIZE);
@@ -368,6 +609,28 @@ export async function saveCloudVideosBatch(
         batch.delete(doc(db, 'deleted_videos', fields.id));
         deletedIds.delete(fields.id);
       }
+      savedItems.push({
+        ...video,
+        id: fields.id,
+        wpId: fields.wpId,
+        youtubeId: fields.youtubeId,
+        platform: fields.platform,
+        embedUrl: fields.embedUrl || undefined,
+        customThumbnailUrl: fields.customThumbnailUrl || undefined,
+        slug: fields.slug,
+        title: fields.title,
+        description: fields.description || undefined,
+        category: fields.category,
+        categoryLabel: fields.categoryLabel,
+        publishedAt: fields.publishedAt,
+        sourceUrl: fields.sourceUrl,
+        thumbnailUrl: fields.thumbnailUrl,
+        channelHint: fields.channelHint,
+        tags: fields.tags,
+        isShort: fields.isShort || undefined,
+        pinned: fields.pinned || undefined,
+        viewCount: fields.viewCount,
+      });
       savedCount++;
     }
     try {
@@ -377,6 +640,7 @@ export async function saveCloudVideosBatch(
     }
   }
 
+  updateCachedStateWithSavedVideos(savedItems);
   return savedCount;
 }
 
@@ -434,6 +698,7 @@ export async function markVideoDeletedInCloud(
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `cloud_videos/${rawId}`);
   }
+  updateCachedStateWithDeletedIds(Array.from(safeIds));
 }
 
 export async function markVideosDeletedBatch(rawIds: string[]): Promise<void> {
@@ -468,6 +733,7 @@ export async function markVideosDeletedBatch(rawIds: string[]): Promise<void> {
       handleFirestoreError(err, OperationType.DELETE, 'deleted_videos');
     }
   }
+  updateCachedStateWithDeletedIds(uniqueIds);
 }
 
 export function matchesCloudFilter(
