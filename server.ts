@@ -629,19 +629,25 @@ function saveSiteSettings() {
   writeJsonAtomic(SITE_SETTINGS_FILE, siteSettings);
 }
 
-let studioYoutubeApiKey = '';
+let studioYoutubeApiKey = 'AIzaSyB9aBKcug-hk5Xhan0knh_i-EsBopJiJps';
 
 function loadYoutubeApiKey() {
   try {
-    if (!fs.existsSync(YOUTUBE_CONFIG_FILE)) return;
+    if (!fs.existsSync(YOUTUBE_CONFIG_FILE)) {
+      studioYoutubeApiKey = 'AIzaSyB9aBKcug-hk5Xhan0knh_i-EsBopJiJps';
+      saveYoutubeApiKey(studioYoutubeApiKey);
+      return;
+    }
     const parsed = JSON.parse(fs.readFileSync(YOUTUBE_CONFIG_FILE, 'utf8')) as {
       youtubeApiKey?: unknown;
     };
-    if (typeof parsed.youtubeApiKey === 'string') {
+    if (typeof parsed.youtubeApiKey === 'string' && parsed.youtubeApiKey.trim()) {
       studioYoutubeApiKey = parsed.youtubeApiKey.trim();
+    } else {
+      studioYoutubeApiKey = 'AIzaSyB9aBKcug-hk5Xhan0knh_i-EsBopJiJps';
     }
   } catch {
-    // ignore
+    studioYoutubeApiKey = 'AIzaSyB9aBKcug-hk5Xhan0knh_i-EsBopJiJps';
   }
 }
 
@@ -2689,7 +2695,8 @@ function getLiveVideos(page: number, perPage: number, search: string, category: 
 
   const pinned = filtered.filter((v) => v.pinned);
   const regular = filtered.filter((v) => !v.pinned);
-  const orderedRegular = seed > 0 ? seededShuffle(regular, seed) : regular;
+  const effectiveSeed = seed > 0 ? seed : Math.floor(Math.random() * 1_000_000_000) + 1;
+  const orderedRegular = seededShuffle(regular, effectiveSeed);
   const ordered = [...pinned, ...orderedRegular];
 
   const start = (page - 1) * perPage;
@@ -2705,7 +2712,8 @@ function getLiveVideos(page: number, perPage: number, search: string, category: 
 }
 
 function getLiveShorts(seed = 0) {
-  const list = seed > 0 ? seededShuffle(catalogStore.shorts, seed) : catalogStore.shorts;
+  const effectiveSeed = seed > 0 ? seed : Math.floor(Math.random() * 1_000_000_000) + 1;
+  const list = seededShuffle(catalogStore.shorts, effectiveSeed);
   return {
     shorts: list.map(withViewCount),
     source: 'live' as const,
