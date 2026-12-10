@@ -18,6 +18,7 @@ import { FooterSection, type LegalModalKind } from './components/FooterSection';
 import { InFeedAdSlot } from './components/InFeedAdSlot';
 import { ShortsFeed } from './components/ShortsFeed';
 import { SidebarAdBox } from './components/SidebarAdBox';
+import { SideUpNextRail } from './components/SideUpNextRail';
 import { VideoCard } from './components/VideoCard';
 import { usePersonalization } from './hooks/usePersonalization';
 import { useTheme } from './hooks/useTheme';
@@ -756,6 +757,53 @@ export default function App() {
 
   const isPersonalizedView = activeTab === 'for-you' || selectedCategory === 'for-you';
 
+  const { leftUpNextVideos, rightUpNextVideos } = useMemo(() => {
+    if (activeTab === 'shorts') {
+      return { leftUpNextVideos: [] as VideoItem[], rightUpNextVideos: [] as VideoItem[] };
+    }
+
+    let pool: VideoItem[] = [];
+    if (routeSlug) {
+      const seen = new Set<string>(slugVideo ? [slugVideo.id] : []);
+      const combined = [...slugRelated, ...videos];
+      for (const item of combined) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          pool.push(item);
+        }
+        if (pool.length >= 8) break;
+      }
+    } else if (displayedVideos.length > 1) {
+      const activeIdx = playingVideoId
+        ? displayedVideos.findIndex((v) => v.id === playingVideoId)
+        : 0;
+      const start = (activeIdx >= 0 ? activeIdx : 0) + 1;
+      const rotated = [...displayedVideos.slice(start), ...displayedVideos.slice(0, start)];
+      pool = rotated.filter((v) => v.id !== playingVideoId).slice(0, 8);
+    }
+
+    if (pool.length < 2) {
+      return { leftUpNextVideos: [] as VideoItem[], rightUpNextVideos: [] as VideoItem[] };
+    }
+
+    const splitAt = Math.ceil(pool.length / 2);
+    return {
+      leftUpNextVideos: pool.slice(0, splitAt),
+      rightUpNextVideos: pool.slice(splitAt),
+    };
+  }, [activeTab, displayedVideos, playingVideoId, routeSlug, slugRelated, slugVideo, videos]);
+
+  const handleSelectSideVideo = useCallback(
+    (video: VideoItem) => {
+      if (routeSlug) {
+        navigateToSlug(video.slug);
+        return;
+      }
+      handlePlayVideo(video);
+    },
+    [handlePlayVideo, navigateToSlug, routeSlug]
+  );
+
   const preloadVideoId = useMemo(() => {
     if (routeSlug || activeTab === 'shorts' || displayedVideos.length === 0) return null;
     if (!playingVideoId) {
@@ -885,7 +933,7 @@ export default function App() {
     <div className="min-h-screen flex flex-col bg-[#FAFAFA] dark:bg-[#0C0E12] text-zinc-900 dark:text-zinc-100 transition-colors">
       {/* Compact Single-Row Top Bar (58px) */}
       <header className="sticky top-0 z-30 h-[58px] bg-white/95 dark:bg-[#0C0E12]/95 backdrop-blur-md border-b border-zinc-200/80 dark:border-zinc-800/80">
-        <div className="max-w-[1320px] mx-auto h-full px-4 flex items-center justify-between gap-4">
+        <div className="max-w-[1920px] mx-auto h-full px-3 sm:px-5 flex items-center justify-between gap-4">
           {/* Zone 1: Custom Popaholics TV Logo Banner */}
           <button
             type="button"
@@ -1041,10 +1089,10 @@ export default function App() {
             />
           </div>
         ) : (
-          /* Centered Symmetrical 3-Column Layout: 300px + 14px + 660px + 14px + 300px = 1288px (fits 1320px - 32px px-4) */
-          <div className="max-w-[1320px] mx-auto px-4 pt-6 pb-8 flex justify-center items-start gap-3.5">
-            {/* Left Sidebar: 2 Calm Sticky 300x250 Ad Boxes (hidden below 1280px) */}
-            <div className="hidden xl:flex flex-col gap-5 w-[300px] shrink-0 sticky top-[80px] self-start">
+          /* Full-Width 5-Column Layout: Left Ads | Left Up Next | Center Feed | Right More Videos | Right Ads */
+          <div className="w-full max-w-[1920px] mx-auto px-3 sm:px-5 pt-6 pb-8 flex justify-center xl:justify-between items-start gap-2.5 min-[1480px]:gap-3 min-[1640px]:gap-4">
+            {/* Far Left Sidebar: 2 Sticky 300x250 Ad Boxes (hidden below 1280px) */}
+            <div className="hidden xl:flex flex-col gap-5 w-[300px] shrink-0 sticky top-[78px] self-start">
               <SidebarAdBox
                 ad={adsState.sidebar.left1}
                 onTrackView={trackAdView}
@@ -1057,8 +1105,15 @@ export default function App() {
               />
             </div>
 
-            {/* Center Column: Main Video Feed (up to 660px desktop, full width < 1280px) */}
-            <div className="w-full max-w-[660px] xl:flex-1 xl:min-w-0 space-y-5">
+            {/* Left Mini Up-Next Video Rail (between Left Ads & Center Video) */}
+            <SideUpNextRail
+              title="Up Next"
+              videos={leftUpNextVideos}
+              onSelectVideo={handleSelectSideVideo}
+            />
+
+            {/* Center Column: Main Video Feed (scrolls freely up & down) */}
+            <div className="w-full max-w-[660px] min-[1360px]:flex-1 min-[1360px]:min-w-[400px] min-[1360px]:max-w-[660px] space-y-5">
               {routeSlug ? (
                 /* Dedicated Root-Level /{slug}/ Video Page */
                 <div className="space-y-5">
@@ -1318,8 +1373,15 @@ export default function App() {
               )}
             </div>
 
-            {/* Right Sidebar: 2 Calm Sticky 300x250 Ad Boxes (hidden below 1280px) */}
-            <div className="hidden xl:flex flex-col gap-5 w-[300px] shrink-0 sticky top-[80px] self-start">
+            {/* Right Mini Up-Next Video Rail (between Center Video & Right Ads) */}
+            <SideUpNextRail
+              title="More Videos"
+              videos={rightUpNextVideos}
+              onSelectVideo={handleSelectSideVideo}
+            />
+
+            {/* Far Right Sidebar: 2 Sticky 300x250 Ad Boxes (hidden below 1280px) */}
+            <div className="hidden xl:flex flex-col gap-5 w-[300px] shrink-0 sticky top-[78px] self-start">
               <SidebarAdBox
                 ad={adsState.sidebar.right1}
                 onTrackView={trackAdView}
