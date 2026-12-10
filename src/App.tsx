@@ -139,6 +139,7 @@ export default function App() {
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [videos, setVideos] = useState<VideoItem[]>([]);
+  const [rightVideos, setRightVideos] = useState<VideoItem[]>([]);
   const [shorts, setShorts] = useState<ShortItem[]>([]);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
@@ -468,22 +469,37 @@ export default function App() {
       try {
         const effectiveCategory =
           activeTab === 'for-you' ? 'all' : selectedCategory === 'for-you' ? 'all' : selectedCategory;
+        const effectiveSeed = seedOverride ?? shuffleSeed;
+        const effectiveRightSeed = ((effectiveSeed ^ 0x9e3779b9) >>> 0) || 7919;
+        const mainPerPage = effectiveCategory === 'all' && activeTab !== 'for-you' ? '12' : '16';
+        const rightPerPage = effectiveCategory === 'all' && activeTab !== 'for-you' ? '24' : '28';
 
         const params = new URLSearchParams({
           page: String(targetPage),
-          per_page: effectiveCategory === 'all' && activeTab !== 'for-you' ? '12' : '16',
+          per_page: mainPerPage,
           category: effectiveCategory,
-          seed: String(seedOverride ?? shuffleSeed),
+          seed: String(effectiveSeed),
+        });
+        const rightParams = new URLSearchParams({
+          page: String(targetPage),
+          per_page: rightPerPage,
+          category: effectiveCategory,
+          seed: String(effectiveRightSeed),
         });
         if (debouncedSearch) {
           params.set('search', debouncedSearch);
+          rightParams.set('search', debouncedSearch);
         }
 
-        const res = await fetch(`/api/videos?${params.toString()}`);
+        const [res, rightRes] = await Promise.all([
+          fetch(`/api/videos?${params.toString()}`),
+          fetch(`/api/videos?${rightParams.toString()}`).catch(() => null),
+        ]);
         if (!res.ok) throw new Error('Failed to load videos');
         const data = (await res.json()) as VideosApiResponse;
+        const rightData =
+          rightRes && rightRes.ok ? ((await rightRes.json()) as VideosApiResponse) : null;
         const activeCloud = cloudStateRef.current;
-        const effectiveSeed = seedOverride ?? shuffleSeed;
 
         if (!append) {
           const merged = mergeVideosWithCloud(data.videos, activeCloud, {
@@ -494,12 +510,36 @@ export default function App() {
           });
           setVideos(merged);
           setTotalItems(Math.max(data.totalItems, merged.length));
+
+          if (rightData) {
+            const mergedRight = mergeVideosWithCloud(rightData.videos, activeCloud, {
+              prependCloud: false,
+              category: effectiveCategory,
+              search: debouncedSearch,
+              seed: effectiveRightSeed,
+            });
+            const mainIdSet = new Set(merged.map((v) => v.id));
+            const filteredRight =
+              rightData.totalItems > merged.length + 8
+                ? mergedRight.filter((v) => !mainIdSet.has(v.id))
+                : mergedRight;
+            setRightVideos(filteredRight);
+          } else {
+            setRightVideos([]);
+          }
         } else {
           setVideos((prev) => {
             const mergedChunk = mergeVideosWithCloud(data.videos, activeCloud);
             const existingIds = new Set(prev.map((v) => v.id));
             return [...prev, ...mergedChunk.filter((v) => !existingIds.has(v.id))];
           });
+          if (rightData && rightData.videos.length > 0) {
+            setRightVideos((prev) => {
+              const mergedRightChunk = mergeVideosWithCloud(rightData.videos, activeCloud);
+              const existingRightIds = new Set(prev.map((v) => v.id));
+              return [...prev, ...mergedRightChunk.filter((v) => !existingRightIds.has(v.id))];
+            });
+          }
           setTotalItems(data.totalItems);
         }
         setPage(data.page);
@@ -518,6 +558,7 @@ export default function App() {
               seed: effectiveSeed,
             });
             setVideos(fallbackMerged);
+            setRightVideos(fallbackMerged.slice(1));
             setTotalItems(fallbackMerged.length);
             setTotalPages(1);
           } else {
@@ -538,6 +579,7 @@ export default function App() {
     if (routeSlug || activeTab === 'shorts' || activeTab === 'saved') return;
     const effectiveCategory =
       activeTab === 'for-you' ? 'all' : selectedCategory === 'for-you' ? 'all' : selectedCategory;
+    const effectiveRightSeed = ((shuffleSeed ^ 0x9e3779b9) >>> 0) || 7919;
     setVideos((prev) => {
       if (prev.length === 0 && cloudState.cloudVideos.length === 0) return prev;
       return mergeVideosWithCloud(prev, cloudState, {
@@ -545,6 +587,15 @@ export default function App() {
         category: effectiveCategory,
         search: debouncedSearch,
         seed: shuffleSeed,
+      });
+    });
+    setRightVideos((prev) => {
+      if (prev.length === 0) return prev;
+      return mergeVideosWithCloud(prev, cloudState, {
+        prependCloud: false,
+        category: effectiveCategory,
+        search: debouncedSearch,
+        seed: effectiveRightSeed,
       });
     });
   }, [activeTab, cloudState, debouncedSearch, routeSlug, selectedCategory, shuffleSeed]);
@@ -650,6 +701,13 @@ export default function App() {
             : v
         )
       );
+      setRightVideos((prev) =>
+        prev.map((v) =>
+          v.youtubeId === viewKey || v.id === viewKey
+            ? { ...v, viewCount: (v.viewCount ?? 0) + 1 }
+            : v
+        )
+      );
       setShorts((prev) =>
         prev.map((s) => (s.youtubeId === viewKey ? { ...s, viewCount: (s.viewCount ?? 0) + 1 } : s))
       );
@@ -661,6 +719,13 @@ export default function App() {
         const data = (await res.json()) as { youtubeId: string; viewCount: number };
         if (typeof data.viewCount === 'number') {
           setVideos((prev) =>
+            prev.map((v) =>
+              v.youtubeId === data.youtubeId || v.id === data.youtubeId
+                ? { ...v, viewCount: data.viewCount }
+                : v
+            )
+          );
+          setRightVideos((prev) =>
             prev.map((v) =>
               v.youtubeId === data.youtubeId || v.id === data.youtubeId
                 ? { ...v, viewCount: data.viewCount }
@@ -757,41 +822,37 @@ export default function App() {
 
   const isPersonalizedView = activeTab === 'for-you' || selectedCategory === 'for-you';
 
-  const { leftUpNextVideos, rightUpNextVideos } = useMemo(() => {
-    if (activeTab === 'shorts') {
-      return { leftUpNextVideos: [] as VideoItem[], rightUpNextVideos: [] as VideoItem[] };
-    }
+  const displayedRightVideos = useMemo(() => {
+    if (activeTab === 'shorts') return [] as VideoItem[];
 
-    let pool: VideoItem[] = [];
     if (routeSlug) {
       const seen = new Set<string>(slugVideo ? [slugVideo.id] : []);
-      const combined = [...slugRelated, ...videos];
-      for (const item of combined) {
+      const out: VideoItem[] = [];
+      for (const item of [...slugRelated, ...rightVideos, ...videos]) {
         if (!seen.has(item.id)) {
           seen.add(item.id);
-          pool.push(item);
+          out.push(item);
         }
-        if (pool.length >= 8) break;
+        if (out.length >= 10) break;
       }
-    } else if (displayedVideos.length > 1) {
-      const activeIdx = playingVideoId
-        ? displayedVideos.findIndex((v) => v.id === playingVideoId)
-        : 0;
-      const start = (activeIdx >= 0 ? activeIdx : 0) + 1;
-      const rotated = [...displayedVideos.slice(start), ...displayedVideos.slice(0, start)];
-      pool = rotated.filter((v) => v.id !== playingVideoId).slice(0, 8);
+      return out;
     }
 
-    if (pool.length < 2) {
-      return { leftUpNextVideos: [] as VideoItem[], rightUpNextVideos: [] as VideoItem[] };
+    if (activeTab === 'saved') {
+      if (displayedVideos.length <= 4) return [] as VideoItem[];
+      return displayedVideos.slice(Math.ceil(displayedVideos.length / 2));
     }
 
-    const splitAt = Math.ceil(pool.length / 2);
-    return {
-      leftUpNextVideos: pool.slice(0, splitAt),
-      rightUpNextVideos: pool.slice(splitAt),
-    };
-  }, [activeTab, displayedVideos, playingVideoId, routeSlug, slugRelated, slugVideo, videos]);
+    if (rightVideos.length > 0) {
+      return rightVideos;
+    }
+
+    if (displayedVideos.length > 2) {
+      return displayedVideos.slice(1);
+    }
+
+    return [] as VideoItem[];
+  }, [activeTab, displayedVideos, rightVideos, routeSlug, slugRelated, slugVideo, videos]);
 
   const handleSelectSideVideo = useCallback(
     (video: VideoItem) => {
@@ -799,9 +860,15 @@ export default function App() {
         navigateToSlug(video.slug);
         return;
       }
+      if (displayedVideos.some((v) => v.id === video.id)) {
+        handlePlayVideo(video);
+        return;
+      }
+      setVideos((prev) => (prev.some((v) => v.id === video.id) ? prev : [video, ...prev]));
       handlePlayVideo(video);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     },
-    [handlePlayVideo, navigateToSlug, routeSlug]
+    [displayedVideos, handlePlayVideo, navigateToSlug, routeSlug]
   );
 
   const preloadVideoId = useMemo(() => {
@@ -862,6 +929,7 @@ export default function App() {
         }
       }
       setVideos((prev) => prev.filter((v) => v.id !== videoId));
+      setRightVideos((prev) => prev.filter((v) => v.id !== videoId));
     },
     [displayedVideos, handlePlayVideo, playingVideoId]
   );
@@ -914,6 +982,7 @@ export default function App() {
           setPlayingVideoId(null);
         }
         setVideos((prev) => prev.filter((v) => v.id !== video.id));
+        setRightVideos((prev) => prev.filter((v) => v.id !== video.id));
         setSlugRelated((prev) => prev.filter((v) => v.id !== video.id));
         setTotalItems((prev) => Math.max(0, prev - 1));
         setAdminNotice({ kind: 'success', text: `Permanently deleted "${video.title}" (cloud + server).` });
@@ -1089,8 +1158,8 @@ export default function App() {
             />
           </div>
         ) : (
-          /* Full-Width 5-Column Layout: Left Ads | Left Up Next | Center Feed | Right More Videos | Right Ads */
-          <div className="w-full max-w-[1920px] mx-auto px-3 sm:px-5 pt-6 pb-8 flex justify-center xl:justify-between items-start gap-2.5 min-[1480px]:gap-3 min-[1640px]:gap-4">
+          /* Full-Width 4-Column Layout: Left Ads | Center Big Feed | Right Scrollable Feed | Right Ads */
+          <div className="w-full max-w-[1920px] mx-auto px-3 sm:px-5 pt-6 pb-8 flex justify-center xl:justify-between items-start gap-2.5 min-[1400px]:gap-3.5 min-[1640px]:gap-5">
             {/* Far Left Sidebar: 2 Sticky 300x250 Ad Boxes (hidden below 1280px) */}
             <div className="hidden xl:flex flex-col gap-5 w-[300px] shrink-0 sticky top-[78px] self-start">
               <SidebarAdBox
@@ -1105,15 +1174,8 @@ export default function App() {
               />
             </div>
 
-            {/* Left Mini Up-Next Video Rail (between Left Ads & Center Video) */}
-            <SideUpNextRail
-              title="Up Next"
-              videos={leftUpNextVideos}
-              onSelectVideo={handleSelectSideVideo}
-            />
-
-            {/* Center Column: Main Video Feed (scrolls freely up & down) */}
-            <div className="w-full max-w-[660px] min-[1360px]:flex-1 min-[1360px]:min-w-[400px] min-[1360px]:max-w-[660px] space-y-5">
+            {/* Center Column: Main Big Video Feed (scrolls freely up & down) */}
+            <div className="w-full max-w-[660px] xl:flex-1 xl:min-w-[390px] xl:max-w-[680px] space-y-5">
               {routeSlug ? (
                 /* Dedicated Root-Level /{slug}/ Video Page */
                 <div className="space-y-5">
@@ -1373,10 +1435,14 @@ export default function App() {
               )}
             </div>
 
-            {/* Right Mini Up-Next Video Rail (between Center Video & Right Ads) */}
+            {/* Right Scrollable Video Feed (between Center Video & Right Ads; scrolls and loads more with page) */}
             <SideUpNextRail
               title="More Videos"
-              videos={rightUpNextVideos}
+              videos={displayedRightVideos}
+              playingVideoId={playingVideoId}
+              loading={loading && !routeSlug}
+              loadingMore={loadingMore}
+              waitingLoadMore={waitingLoadMore}
               onSelectVideo={handleSelectSideVideo}
             />
 
