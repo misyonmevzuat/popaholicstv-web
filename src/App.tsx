@@ -584,7 +584,7 @@ export default function App() {
               if (!fetchingMoreRef.current) {
                 void fetchVideos(page + 1, true);
               }
-            }, 2000);
+            }, 1000);
           }
         } else if (!isVisible) {
           clearPendingTimer();
@@ -968,25 +968,25 @@ export default function App() {
 
   return (
     <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-[#FAFAFA] dark:bg-[#0C0E12] text-zinc-900 dark:text-zinc-100 transition-colors">
-      {/* Compact Single-Row Top Bar (58px) */}
-      <header className="sticky top-0 z-30 w-full max-w-full overflow-x-clip h-[58px] bg-white/95 dark:bg-[#0C0E12]/95 backdrop-blur-md border-b border-zinc-200/80 dark:border-zinc-800/80">
-        <div className="max-w-[1520px] mx-auto h-full px-2.5 sm:px-4 flex items-center justify-between gap-1.5 sm:gap-4">
-          {/* Zone 1: Custom Popaholics TV Logo Banner */}
+      {/* Compact Single-Row Top Bar */}
+      <header className="sticky top-0 z-30 w-full max-w-full overflow-x-clip h-[58px] md:h-[64px] bg-white/95 dark:bg-[#0C0E12]/95 backdrop-blur-md border-b border-zinc-200/80 dark:border-zinc-800/80">
+        <div className="max-w-[1520px] mx-auto h-full px-2.5 sm:px-4 flex items-center justify-between gap-1.5 sm:gap-3 lg:gap-4">
+          {/* Zone 1: Custom Transparent Popaholics TV Logo */}
           <button
             type="button"
             onClick={() => navigateToHome('home')}
-            className="min-w-0 shrink flex items-center rounded-lg sm:rounded-xl bg-[#101018] px-1.5 sm:px-2 py-0.5 sm:py-1 border border-zinc-800/70 hover:opacity-95 transition-opacity focus-visible:outline-2 focus-visible:outline-[#E07E33]"
+            className="min-w-0 shrink flex items-center bg-transparent p-0 border-0 rounded-lg hover:opacity-95 transition-opacity focus-visible:outline-2 focus-visible:outline-[#E07E33]"
             aria-label="Popaholics TV Home"
           >
             <img
-              src="/assets/aistudio/icon_82316362.png"
+              src="/assets/aistudio/logo_transparent.png"
               alt="Popaholics TV — The Ultimate Acne Community"
-              className="h-6 sm:h-9 w-auto max-w-[116px] sm:max-w-none object-contain select-none"
+              className="h-[46px] sm:h-[52px] md:h-[58px] w-auto max-w-full object-contain object-left select-none"
             />
           </button>
 
           {/* Zone 2: Desktop Navigation Links */}
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium" aria-label="Main navigation">
+          <nav className="hidden md:flex items-center gap-4 lg:gap-6 text-sm font-medium shrink-0" aria-label="Main navigation">
             <button
               type="button"
               onClick={() => navigateToHome('home')}
