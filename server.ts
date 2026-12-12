@@ -1,31 +1,7 @@
 import crypto from 'crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import {
-  getApp as getClientApp,
-  getApps as getClientApps,
-  initializeApp as initializeClientApp,
-} from 'firebase/app';
-import {
-  collection as fsCollection,
-  documentId as fsDocumentId,
-  getDocs as getClientDocs,
-  getFirestore as getClientFirestore,
-  limit as fsLimit,
-  orderBy as fsOrderBy,
-  query as fsQuery,
-  startAfter as fsStartAfter,
-  type DocumentData,
-  type Firestore,
-  type Query,
-  type QueryDocumentSnapshot,
-  type QuerySnapshot,
-} from 'firebase/firestore';
-import {
-  getApp as getAdminApp,
-  getApps as getAdminApps,
-  initializeApp as initializeAdminApp,
-} from 'firebase-admin/app';
-import { getAuth as getAdminAuth } from 'firebase-admin/auth';
+import { getApp, getApps, initializeApp as initializeFirebaseAdminApp } from 'firebase-admin/app';
+import { getAuth as getFirebaseAdminAuth } from 'firebase-admin/auth';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
@@ -157,252 +133,75 @@ const ADS_CONFIG_FILE = path.join(DATA_DIR, 'ads-config.json');
 const SITE_SETTINGS_FILE = path.join(DATA_DIR, 'site-settings.json');
 const YOUTUBE_CONFIG_FILE = path.join(DATA_DIR, 'youtube-config.json');
 const CONTACT_MESSAGES_FILE = path.join(DATA_DIR, 'contact-messages.json');
-const FIREBASE_CONFIG_FILE = path.resolve(process.cwd(), 'firebase-applet-config.json');
+const COMMENTS_FILE = path.join(DATA_DIR, 'comments.json');
+
+interface VideoCommentRecord {
+  id: string;
+  videoId: string;
+  authorName: string;
+  isAnonymous: boolean;
+  text: string;
+  createdAt: string;
+}
 
 const PRIMARY_ADMIN_EMAIL = 'isabilginctb@gmail.com';
 
-interface FirebaseAppletConfig {
-  projectId?: string;
-  appId?: string;
-  apiKey?: string;
-  authDomain?: string;
-  firestoreDatabaseId?: string;
-  storageBucket?: string;
-  messagingSenderId?: string;
-}
-
-function loadFirebaseAppletConfig(): FirebaseAppletConfig | null {
+function loadFirebaseProjectId(): string {
   try {
-    if (!fs.existsSync(FIREBASE_CONFIG_FILE)) return null;
-    const parsed = JSON.parse(fs.readFileSync(FIREBASE_CONFIG_FILE, 'utf8')) as FirebaseAppletConfig;
-    const pid = typeof parsed.projectId === 'string' ? parsed.projectId.trim() : '';
-    if (!pid || pid === 'remixed-project-id') return null;
-    return parsed;
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (!fs.existsSync(cfgPath)) return '';
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
+    return typeof parsed.projectId === 'string' ? parsed.projectId.trim() : '';
   } catch {
-    return null;
+    return '';
   }
 }
 
-const FIREBASE_APPLET_CONFIG = loadFirebaseAppletConfig();
-const FIREBASE_PROJECT_ID = FIREBASE_APPLET_CONFIG?.projectId?.trim() || '';
+const FIREBASE_PROJECT_ID = loadFirebaseProjectId();
 const firebaseAdminApp = FIREBASE_PROJECT_ID
-  ? getAdminApps().length > 0
-    ? getAdminApp()
-    : initializeAdminApp({ projectId: FIREBASE_PROJECT_ID })
+  ? getApps().length
+    ? getApp()
+    : initializeFirebaseAdminApp({ projectId: FIREBASE_PROJECT_ID })
   : null;
 
-function getSitemapFirestore(): Firestore | null {
-  if (
-    !FIREBASE_APPLET_CONFIG?.apiKey ||
-    !FIREBASE_APPLET_CONFIG?.projectId ||
-    !FIREBASE_APPLET_CONFIG?.appId
-  ) {
-    return null;
+function getClientIp(req: Request): string {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.trim()) {
+    return fwd.split(',')[0].trim().slice(0, 64);
   }
-  const dbId =
-    typeof FIREBASE_APPLET_CONFIG.firestoreDatabaseId === 'string' &&
-    FIREBASE_APPLET_CONFIG.firestoreDatabaseId.trim() &&
-    FIREBASE_APPLET_CONFIG.firestoreDatabaseId !== 'remixed-firestore-database-id'
-      ? FIREBASE_APPLET_CONFIG.firestoreDatabaseId.trim()
-      : undefined;
-  const appName = 'sitemap-firestore-client';
-  const existing = getClientApps().find((a) => a.name === appName);
-  const clientApp = existing || initializeClientApp(FIREBASE_APPLET_CONFIG, appName);
-  return dbId ? getClientFirestore(clientApp, dbId) : getClientFirestore(clientApp);
-}
-
-const SITEMAP_FIRESTORE_DB = getSitemapFirestore();
-
-enum ServerFirestoreOperationType {
-  LIST = 'list',
-}
-
-interface CloudSitemapEntry {
-  id: string;
-  youtubeId: string;
-  slug: string;
-  publishedAt: string;
-  isShort: boolean;
-  pinned: boolean;
-}
-
-interface SitemapCloudSnapshot {
-  fetchedAt: number;
-  cloudVideos: CloudSitemapEntry[];
-  deletedIds: Set<string>;
-}
-
-const SITEMAP_CLOUD_PAGE_SIZE = 500;
-const SITEMAP_CLOUD_MAX_PAGES = 200; // Up to 100,000 documents via cursor pagination
-const SITEMAP_CLOUD_CACHE_TTL_MS = 15 * 60_000; // 15 minutes
-const SITEMAP_QUOTA_COOLDOWN_MS = 15 * 60_000;
-
-let sitemapCloudCache: SitemapCloudSnapshot | null = null;
-let sitemapCloudInFlight: Promise<SitemapCloudSnapshot> | null = null;
-let sitemapQuotaCooldownUntil = 0;
-
-function isServerQuotaExceededError(err: unknown): boolean {
-  if (!err || typeof err !== 'object') return false;
-  const code = (err as { code?: unknown }).code;
-  if (code === 'resource-exhausted') return true;
-  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
-  return (
-    msg.includes('quota limit exceeded') ||
-    msg.includes('quota exceeded') ||
-    msg.includes('resource-exhausted')
-  );
-}
-
-function logServerFirestoreError(
-  err: unknown,
-  operationType: ServerFirestoreOperationType,
-  collectionPath: string
-) {
-  const errInfo = {
-    error: err instanceof Error ? err.message : String(err),
-    operationType,
-    path: collectionPath,
-    authInfo: { userId: null },
-  };
-  console.error('Server Firestore Error:', JSON.stringify(errInfo));
-}
-
-async function fetchFirestoreDocsPaginated(
-  db: Firestore,
-  collectionName: string
-): Promise<QueryDocumentSnapshot<DocumentData>[]> {
-  const allDocs: QueryDocumentSnapshot<DocumentData>[] = [];
-  let lastDoc: QueryDocumentSnapshot<DocumentData> | null = null;
-
-  for (let pageIdx = 0; pageIdx < SITEMAP_CLOUD_MAX_PAGES; pageIdx++) {
-    const q: Query<DocumentData> = lastDoc
-      ? fsQuery(
-          fsCollection(db, collectionName),
-          fsOrderBy(fsDocumentId()),
-          fsStartAfter(lastDoc),
-          fsLimit(SITEMAP_CLOUD_PAGE_SIZE)
-        )
-      : fsQuery(
-          fsCollection(db, collectionName),
-          fsOrderBy(fsDocumentId()),
-          fsLimit(SITEMAP_CLOUD_PAGE_SIZE)
-        );
-    const snap: QuerySnapshot<DocumentData> = await getClientDocs(q);
-    allDocs.push(...snap.docs);
-    if (snap.docs.length < SITEMAP_CLOUD_PAGE_SIZE) break;
-    lastDoc = snap.docs[snap.docs.length - 1];
+  if (Array.isArray(fwd) && fwd[0]) {
+    return fwd[0].split(',')[0].trim().slice(0, 64);
   }
-
-  return allDocs;
+  return (req.ip || req.socket.remoteAddress || 'unknown').slice(0, 64);
 }
 
-async function fetchSitemapCloudSnapshot(forceRefresh = false): Promise<SitemapCloudSnapshot> {
-  if (!SITEMAP_FIRESTORE_DB) {
-    return { fetchedAt: Date.now(), cloudVideos: [], deletedIds: new Set<string>() };
-  }
-
-  if (
-    !forceRefresh &&
-    sitemapCloudCache &&
-    Date.now() - sitemapCloudCache.fetchedAt < SITEMAP_CLOUD_CACHE_TTL_MS
-  ) {
-    return sitemapCloudCache;
-  }
-
-  if (Date.now() < sitemapQuotaCooldownUntil) {
-    return (
-      sitemapCloudCache || {
-        fetchedAt: Date.now(),
-        cloudVideos: [],
-        deletedIds: new Set<string>(),
+function createIpRateLimiter(maxRequests: number, windowMs: number) {
+  const buckets = new Map<string, { count: number; resetAt: number }>();
+  return (key: string): { allowed: boolean; retryAfterSec: number } => {
+    const now = Date.now();
+    if (buckets.size > 5000) {
+      for (const [k, v] of buckets.entries()) {
+        if (v.resetAt <= now) buckets.delete(k);
       }
-    );
-  }
-
-  if (sitemapCloudInFlight) {
-    return sitemapCloudInFlight;
-  }
-
-  sitemapCloudInFlight = (async () => {
-    try {
-      let cloudDocs: QueryDocumentSnapshot<DocumentData>[] = [];
-      try {
-        cloudDocs = await fetchFirestoreDocsPaginated(SITEMAP_FIRESTORE_DB, 'cloud_videos');
-      } catch (err) {
-        if (isServerQuotaExceededError(err)) {
-          sitemapQuotaCooldownUntil = Date.now() + SITEMAP_QUOTA_COOLDOWN_MS;
-          console.warn('[sitemap] Firestore daily quota exhausted; falling back to disk/cached catalog for 15m.');
-          throw err;
-        }
-        logServerFirestoreError(err, ServerFirestoreOperationType.LIST, 'cloud_videos');
-        throw err;
-      }
-
-      let deletedDocs: QueryDocumentSnapshot<DocumentData>[] = [];
-      try {
-        deletedDocs = await fetchFirestoreDocsPaginated(SITEMAP_FIRESTORE_DB, 'deleted_videos');
-      } catch (err) {
-        if (isServerQuotaExceededError(err)) {
-          sitemapQuotaCooldownUntil = Date.now() + SITEMAP_QUOTA_COOLDOWN_MS;
-          console.warn('[sitemap] Firestore daily quota exhausted; falling back to disk/cached catalog for 15m.');
-          throw err;
-        }
-        logServerFirestoreError(err, ServerFirestoreOperationType.LIST, 'deleted_videos');
-        throw err;
-      }
-
-      sitemapQuotaCooldownUntil = 0;
-
-      const deletedIds = new Set<string>();
-      for (const docSnap of deletedDocs) {
-        const data = docSnap.data() as { videoId?: unknown };
-        const vid = typeof data.videoId === 'string' && data.videoId ? data.videoId : docSnap.id;
-        if (vid) deletedIds.add(vid);
-      }
-
-      const cloudVideos: CloudSitemapEntry[] = [];
-      for (const docSnap of cloudDocs) {
-        const data = docSnap.data() as Record<string, unknown>;
-        const slug = typeof data.slug === 'string' ? data.slug.trim() : '';
-        if (!slug) continue;
-        const id = typeof data.id === 'string' && data.id ? data.id : docSnap.id;
-        const youtubeId = typeof data.youtubeId === 'string' ? data.youtubeId.trim() : '';
-        const publishedAt =
-          typeof data.publishedAt === 'string' && data.publishedAt
-            ? data.publishedAt
-            : new Date().toISOString();
-        cloudVideos.push({
-          id,
-          youtubeId,
-          slug,
-          publishedAt,
-          isShort: Boolean(data.isShort),
-          pinned: Boolean(data.pinned),
-        });
-      }
-
-      const snapshot: SitemapCloudSnapshot = {
-        fetchedAt: Date.now(),
-        cloudVideos,
-        deletedIds,
-      };
-      sitemapCloudCache = snapshot;
-      return snapshot;
-    } catch {
-      return (
-        sitemapCloudCache || {
-          fetchedAt: Date.now(),
-          cloudVideos: [],
-          deletedIds: new Set<string>(),
-        }
-      );
-    } finally {
-      sitemapCloudInFlight = null;
     }
-  })();
-
-  return sitemapCloudInFlight;
+    const existing = buckets.get(key);
+    if (!existing || existing.resetAt <= now) {
+      buckets.set(key, { count: 1, resetAt: now + windowMs });
+      return { allowed: true, retryAfterSec: 0 };
+    }
+    if (existing.count >= maxRequests) {
+      return {
+        allowed: false,
+        retryAfterSec: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)),
+      };
+    }
+    existing.count += 1;
+    return { allowed: true, retryAfterSec: 0 };
+  };
 }
+
+const checkCommentPostRateLimit = createIpRateLimiter(15, 5 * 60 * 1000);
+const checkContactPostRateLimit = createIpRateLimiter(10, 10 * 60 * 1000);
 
 const YT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
@@ -1034,7 +833,6 @@ function loadCatalog() {
 function saveCatalog() {
   writeJsonAtomic(VIDEOS_FILE, catalogStore.videos);
   writeJsonAtomic(CATALOG_FILE, catalogStore);
-  sitemapCloudCache = null;
 }
 
 function deleteVideoFromStore(rawId: unknown): {
@@ -1067,15 +865,76 @@ function deleteVideoFromStore(rawId: unknown): {
   };
 }
 
-// --- Admin Authentication (Firebase Google Sign-In ID Token Verification) ---
+// --- Self-Hosted VPS Comments Store (data/comments.json) ---
+const SAFE_COMMENT_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
+let commentsStore: VideoCommentRecord[] = [];
+
+function normalizeCommentVideoId(rawId: unknown): string {
+  const cleaned =
+    typeof rawId === 'string'
+      ? rawId.trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128)
+      : '';
+  return SAFE_COMMENT_ID_REGEX.test(cleaned) ? cleaned : 'video-unknown';
+}
+
+function loadComments() {
+  try {
+    if (!fs.existsSync(COMMENTS_FILE)) {
+      commentsStore = [];
+      return;
+    }
+    const parsed = JSON.parse(fs.readFileSync(COMMENTS_FILE, 'utf8')) as {
+      comments?: unknown[];
+    };
+    if (!Array.isArray(parsed?.comments)) {
+      commentsStore = [];
+      return;
+    }
+    const normalized: VideoCommentRecord[] = [];
+    for (const raw of parsed.comments) {
+      if (!raw || typeof raw !== 'object') continue;
+      const item = raw as Record<string, unknown>;
+      const id = typeof item.id === 'string' && SAFE_COMMENT_ID_REGEX.test(item.id) ? item.id : '';
+      const text = typeof item.text === 'string' ? item.text.trim().slice(0, 800) : '';
+      if (!id || !text) continue;
+      const isAnonymous = Boolean(item.isAnonymous);
+      const authorName =
+        isAnonymous || typeof item.authorName !== 'string' || !item.authorName.trim()
+          ? 'Anonymous'
+          : item.authorName.trim().slice(0, 50);
+      normalized.push({
+        id,
+        videoId: normalizeCommentVideoId(item.videoId),
+        authorName,
+        isAnonymous,
+        text,
+        createdAt:
+          typeof item.createdAt === 'string' && !Number.isNaN(Date.parse(item.createdAt))
+            ? item.createdAt
+            : new Date().toISOString(),
+      });
+    }
+    commentsStore = normalized.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  } catch {
+    commentsStore = [];
+  }
+}
+
+function saveComments() {
+  writeJsonAtomic(COMMENTS_FILE, {
+    comments: commentsStore.slice(0, 10000),
+  });
+}
+
+// --- Firebase Authentication (Google Sign-In) Admin Verification ---
 function getAllowedAdminEmails(): Set<string> {
   const allowed = new Set<string>([PRIMARY_ADMIN_EMAIL.toLowerCase()]);
-  const extra = (process.env.ADMIN_EMAILS || '').trim();
-  if (extra) {
-    for (const entry of extra.split(',')) {
-      const clean = entry.trim().toLowerCase();
-      if (clean) allowed.add(clean);
-    }
+  const extra = (process.env.ADMIN_EMAILS || '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  for (const email of extra) {
+    allowed.add(email);
   }
   return allowed;
 }
@@ -1083,70 +942,96 @@ function getAllowedAdminEmails(): Set<string> {
 interface VerifiedAdminCaller {
   authenticated: boolean;
   authorized: boolean;
-  uid: string | null;
   email: string | null;
   reason?: string | null;
 }
 
-async function verifyAdminRequest(authHeader: string | undefined): Promise<VerifiedAdminCaller> {
+async function verifyAdminRequest(
+  authHeader: string | undefined
+): Promise<VerifiedAdminCaller> {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return {
+      authenticated: false,
+      authorized: false,
+      email: null,
+      reason: null,
+    };
+  }
+  const token = authHeader.slice(7).trim();
+  if (!token) {
+    return {
+      authenticated: false,
+      authorized: false,
+      email: null,
+      reason: 'token_invalid',
+    };
+  }
   if (!firebaseAdminApp) {
     return {
       authenticated: false,
       authorized: false,
-      uid: null,
       email: null,
-      reason: 'missing_firebase_config',
+      reason: 'firebase_not_configured',
     };
   }
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return { authenticated: false, authorized: false, uid: null, email: null, reason: null };
-  }
-  const token = authHeader.slice(7).trim();
-  if (!token) {
-    return { authenticated: false, authorized: false, uid: null, email: null, reason: null };
-  }
+
   try {
-    const decoded = await getAdminAuth(firebaseAdminApp).verifyIdToken(token);
-    const email = typeof decoded.email === 'string' ? decoded.email.trim() : '';
-    const emailVerified = decoded.email_verified === true;
+    const decoded = await getFirebaseAdminAuth(firebaseAdminApp).verifyIdToken(token);
+    const email =
+      typeof decoded.email === 'string' ? decoded.email.trim().toLowerCase() : null;
+    if (!email || decoded.email_verified !== true) {
+      return {
+        authenticated: true,
+        authorized: false,
+        email,
+        reason: 'email_unverified',
+      };
+    }
     const allowed = getAllowedAdminEmails();
-    const authorized = Boolean(email && emailVerified && allowed.has(email.toLowerCase()));
-    const reason = authorized
-      ? null
-      : !emailVerified
-        ? 'email_unverified'
-        : 'not_authorized';
+    if (!allowed.has(email)) {
+      return {
+        authenticated: true,
+        authorized: false,
+        email,
+        reason: 'not_authorized',
+      };
+    }
     return {
       authenticated: true,
-      authorized,
-      uid: decoded.uid || null,
-      email: email || null,
-      reason,
+      authorized: true,
+      email,
+      reason: null,
     };
-  } catch (err) {
-    const code = (err as { code?: string })?.code || '';
-    const msg = err instanceof Error ? err.message : String(err);
-    console.warn('[admin-auth] verifyIdToken failed:', code || msg);
-    const reason = code === 'auth/id-token-expired' ? 'token_expired' : 'token_invalid';
-    return { authenticated: false, authorized: false, uid: null, email: null, reason };
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
+    return {
+      authenticated: false,
+      authorized: false,
+      email: null,
+      reason: code.includes('expired') ? 'token_expired' : 'token_invalid',
+    };
   }
 }
 
 async function requireAdmin(req: Request, res: Response, next: NextFunction) {
-  try {
-    const caller = await verifyAdminRequest(req.headers.authorization);
-    if (!caller.authorized) {
-      res.status(caller.authenticated ? 403 : 401).json({
-        error: caller.authenticated
-          ? 'Forbidden: this Google account is not authorized as an administrator'
+  const caller = await verifyAdminRequest(req.headers.authorization);
+  if (!caller.authenticated) {
+    res.status(401).json({
+      error:
+        caller.reason === 'token_expired'
+          ? 'Session expired. Please sign in again.'
           : 'Unauthorized',
-      });
-      return;
-    }
-    next();
-  } catch {
-    res.status(401).json({ error: 'Unauthorized' });
+    });
+    return;
   }
+  if (!caller.authorized) {
+    res.status(403).json({ error: 'Forbidden: account is not an authorized admin.' });
+    return;
+  }
+  next();
 }
 
 // --- Text & Category Helpers ---
@@ -3151,11 +3036,13 @@ function injectRouteSeoHtml(html: string, reqPath: string, origin: string): stri
 async function startServer() {
   loadViewCounts();
   loadCatalog();
+  loadComments();
   loadAdsConfig();
   loadSiteSettings();
   loadYoutubeApiKey();
 
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '10mb' }));
 
   app.get('/api/health', (_req, res) => {
@@ -3216,6 +3103,11 @@ async function startServer() {
   }
 
   app.post('/api/contact', (req, res) => {
+    const rate = checkContactPostRateLimit(getClientIp(req));
+    if (!rate.allowed) {
+      res.status(429).json({ error: 'Too many messages. Please wait a few minutes and try again.' });
+      return;
+    }
     const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 100) : '';
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().slice(0, 160) : '';
     const topic = typeof req.body?.topic === 'string' ? req.body.topic.trim().slice(0, 80) : 'General Inquiry';
@@ -3307,57 +3199,21 @@ async function startServer() {
     res.json({ id: adId, views: inFeed.views, clicks: inFeed.clicks });
   });
 
-  app.get('/sitemap.xml', async (req, res) => {
+  app.get('/sitemap.xml', (req, res) => {
     const origin = getPublicOrigin(req);
-    const forceRefresh = req.query.fresh === '1' || req.query.nocache === '1';
-    const cloudSnapshot = await fetchSitemapCloudSnapshot(forceRefresh);
-    const { cloudVideos, deletedIds } = cloudSnapshot;
 
-    const isDeleted = (id: string, youtubeId?: string): boolean => {
-      if (deletedIds.size === 0) return false;
-      if (id && deletedIds.has(id)) return true;
-      if (youtubeId) {
-        if (deletedIds.has(youtubeId)) return true;
-        if (deletedIds.has(`yt-${youtubeId}`)) return true;
-      }
-      return false;
-    };
-
-    const mergedById = new Map<
-      string,
-      { id: string; slug: string; publishedAt: string; pinned: boolean }
-    >();
-
-    for (const v of catalogStore.videos) {
-      if (v.isShort) continue;
-      if (isDeleted(v.id, v.youtubeId)) continue;
-      const cleanSlug = (v.slug || '').replace(/^\/+|\/+$/g, '');
-      if (!cleanSlug) continue;
-      mergedById.set(v.id, {
+    const sortedItems = catalogStore.videos
+      .filter((v) => !v.isShort && Boolean((v.slug || '').replace(/^\/+|\/+$/g, '')))
+      .map((v) => ({
         id: v.id,
-        slug: cleanSlug,
+        slug: (v.slug || '').replace(/^\/+|\/+$/g, ''),
         publishedAt: v.publishedAt || '',
         pinned: Boolean(v.pinned),
+      }))
+      .sort((a, b) => {
+        if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+        return b.publishedAt.localeCompare(a.publishedAt);
       });
-    }
-
-    for (const cv of cloudVideos) {
-      if (cv.isShort) continue;
-      if (isDeleted(cv.id, cv.youtubeId)) continue;
-      const cleanSlug = cv.slug.replace(/^\/+|\/+$/g, '');
-      if (!cleanSlug) continue;
-      mergedById.set(cv.id, {
-        id: cv.id,
-        slug: cleanSlug,
-        publishedAt: cv.publishedAt || '',
-        pinned: cv.pinned,
-      });
-    }
-
-    const sortedItems = Array.from(mergedById.values()).sort((a, b) => {
-      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-      return b.publishedAt.localeCompare(a.publishedAt);
-    });
 
     const seenSlugs = new Set<string>();
     const uniqueVideos: Array<{ slug: string; publishedAt: string }> = [];
@@ -3406,6 +3262,78 @@ async function startServer() {
     res.json({ youtubeId: videoKey, viewCount });
   });
 
+  // --- Self-Hosted VPS Comments API (data/comments.json) ---
+  app.get('/api/comments/counts', (_req, res) => {
+    const counts: Record<string, number> = {};
+    for (const c of commentsStore) {
+      counts[c.videoId] = (counts[c.videoId] || 0) + 1;
+    }
+    res.json({ counts });
+  });
+
+  app.get('/api/videos/:id/comments', (req, res) => {
+    const videoId = normalizeCommentVideoId(req.params.id);
+    const comments = commentsStore
+      .filter((c) => c.videoId === videoId)
+      .slice(0, 100);
+    res.json({ comments });
+  });
+
+  app.post('/api/videos/:id/comments', (req, res) => {
+    const rate = checkCommentPostRateLimit(getClientIp(req));
+    if (!rate.allowed) {
+      res.status(429).json({
+        error: `Too many comments. Please wait ${rate.retryAfterSec}s before posting again.`,
+      });
+      return;
+    }
+
+    const videoId = normalizeCommentVideoId(req.params.id);
+    const rawText = typeof req.body?.text === 'string' ? req.body.text : '';
+    const text = rawText
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+      .trim()
+      .slice(0, 800);
+    if (!text) {
+      res.status(400).json({ error: 'Please enter a comment.' });
+      return;
+    }
+
+    const rawAuthor = typeof req.body?.authorName === 'string' ? req.body.authorName : '';
+    const trimmedAuthor = rawAuthor.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 50);
+    const isAnonymous = Boolean(req.body?.isAnonymous) || !trimmedAuthor;
+    const authorName = isAnonymous ? 'Anonymous' : trimmedAuthor;
+
+    const created: VideoCommentRecord = {
+      id: `cmt-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+      videoId,
+      authorName,
+      isAnonymous,
+      text,
+      createdAt: new Date().toISOString(),
+    };
+
+    commentsStore = [created, ...commentsStore].slice(0, 10000);
+    saveComments();
+    res.status(201).json({ comment: created });
+  });
+
+  app.delete('/api/admin/comments/:commentId', requireAdmin, (req, res) => {
+    const commentId = String(req.params.commentId || '').trim();
+    if (!SAFE_COMMENT_ID_REGEX.test(commentId)) {
+      res.status(400).json({ error: 'Invalid comment id' });
+      return;
+    }
+    const before = commentsStore.length;
+    commentsStore = commentsStore.filter((c) => c.id !== commentId);
+    if (commentsStore.length === before) {
+      res.status(404).json({ error: 'Comment not found' });
+      return;
+    }
+    saveComments();
+    res.json({ ok: true, deletedId: commentId });
+  });
+
   app.get('/api/notifications/latest', (_req, res) => {
     const feed = getLiveVideos(1, 5, '', 'all', 0);
     const latest = feed.videos[0] || null;
@@ -3416,7 +3344,7 @@ async function startServer() {
     });
   });
 
-  // --- Admin Studio Google Auth Status Route ---
+  // --- Admin Studio Google Auth Verification Route ---
   app.get('/api/admin/status', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const caller = await verifyAdminRequest(req.headers.authorization);
@@ -4031,7 +3959,16 @@ async function startServer() {
           .slice(0, 10);
     const slug = makeUniqueSlug(customSlug || title, usedSlugs, idSeed);
     const description =
-      typeof req.body?.description === 'string' ? req.body.description.trim().slice(0, 500) : '';
+      typeof req.body?.description === 'string'
+        ? req.body.description
+            .replace(/<script[\s\S]*?<\/script>/gi, '')
+            .replace(/<style[\s\S]*?<\/style>/gi, '')
+            .replace(/<(?:iframe|object|embed|svg|math|form|input|button|textarea|select)[^>]*>[\s\S]*?<\/(?:iframe|object|embed|svg|math|form|input|button|textarea|select)>/gi, '')
+            .replace(/\bon\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+            .replace(/javascript:/gi, '')
+            .trim()
+            .slice(0, 30000)
+        : '';
     const tagsRaw = Array.isArray(req.body?.tags)
       ? req.body.tags
       : typeof req.body?.tags === 'string'
@@ -4088,7 +4025,14 @@ async function startServer() {
         : existing.title;
     const nextDesc =
       typeof req.body?.description === 'string'
-        ? req.body.description.trim().slice(0, 500)
+        ? req.body.description
+            .replace(/<script[\s\S]*?<\/script>/gi, '')
+            .replace(/<style[\s\S]*?<\/style>/gi, '')
+            .replace(/<(?:iframe|object|embed|svg|math|form|input|button|textarea|select)[^>]*>[\s\S]*?<\/(?:iframe|object|embed|svg|math|form|input|button|textarea|select)>/gi, '')
+            .replace(/\bon\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+            .replace(/javascript:/gi, '')
+            .trim()
+            .slice(0, 30000)
         : existing.description;
     const nextCategory: CategoryKey = VALID_CATEGORIES.has(req.body?.category)
       ? (req.body.category as CategoryKey)

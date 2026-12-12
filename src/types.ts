@@ -223,3 +223,13 @@ export interface ContactMessage {
   createdAt: string;
   read: boolean;
 }
+
+export interface VideoComment {
+  id: string;
+  videoId: string;
+  authorName: string;
+  isAnonymous: boolean;
+  text: string;
+  createdAt: string;
+}
+

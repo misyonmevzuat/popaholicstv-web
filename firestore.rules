@@ -94,7 +94,7 @@ service cloud.firestore {
         data.title.size() > 0 &&
         data.title.size() <= 200 &&
         data.description is string &&
-        data.description.size() <= 600 &&
+        data.description.size() <= 30000 &&
         data.category is string &&
         data.category in ['blackheads', 'cysts', 'acne', 'spa', 'pores'] &&
         data.categoryLabel is string &&
@@ -134,6 +134,29 @@ service cloud.firestore {
         data.deletedByUid.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.deletedByUid == request.auth.uid &&
         data.deletedAt is timestamp;
+    }
+
+    function isValidVideoComment(data, commentId) {
+      return data.keys().hasAll(['id', 'videoId', 'authorName', 'isAnonymous', 'text', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'videoId', 'authorName', 'isAnonymous', 'text', 'createdAt']) &&
+        data.id is string &&
+        data.id.size() > 0 &&
+        data.id.size() <= 128 &&
+        data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.id == commentId &&
+        data.videoId is string &&
+        data.videoId.size() > 0 &&
+        data.videoId.size() <= 128 &&
+        data.videoId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.isAnonymous is bool &&
+        data.authorName is string &&
+        data.authorName.size() > 0 &&
+        data.authorName.size() <= 50 &&
+        (!data.isAnonymous || data.authorName == 'Anonymous') &&
+        data.text is string &&
+        data.text.size() > 0 &&
+        data.text.size() <= 800 &&
+        data.createdAt is timestamp;
     }
 
     match /admins/{adminId} {
@@ -202,6 +225,19 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly(['deletedByUid', 'deletedAt']);
 
       allow delete: if isAdmin() && isValidId(videoId);
+    }
+
+    match /video_comments/{commentId} {
+      allow get: if isValidId(commentId);
+      allow list: if request.query.limit is int && request.query.limit > 0 && request.query.limit <= 500;
+
+      allow create: if isValidId(commentId) &&
+        isValidVideoComment(incoming(), commentId) &&
+        incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isAdmin() && isValidId(commentId);
     }
   }
 }

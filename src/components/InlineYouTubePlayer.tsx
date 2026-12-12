@@ -118,6 +118,11 @@ function loadYouTubeAPI(): Promise<YTGlobal> {
   });
 }
 
+export function preloadYouTubeIframeApi(): void {
+  if (typeof document === 'undefined') return;
+  void loadYouTubeAPI();
+}
+
 interface InlineYouTubePlayerProps {
   youtubeId: string;
   title?: string;
@@ -151,6 +156,8 @@ export const InlineYouTubePlayer: React.FC<InlineYouTubePlayerProps> = ({
   const isAdjustingVolumeRef = useRef(false);
   const pointerStartRef = useRef<{ x: number; y: number } | null>(null);
   const activatedAtRef = useRef<number>(Date.now());
+  const preloadGuardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const preloadBufferTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const activeRef = useRef(active);
   const isReadyRef = useRef(false);
@@ -291,8 +298,16 @@ export const InlineYouTubePlayer: React.FC<InlineYouTubePlayerProps> = ({
 
     let cancelled = false;
     let autoplayTimer: ReturnType<typeof setTimeout> | null = null;
-    let preloadGuardTimer: ReturnType<typeof setTimeout> | null = null;
     let progressInterval: ReturnType<typeof setInterval> | null = null;
+
+    if (preloadGuardTimerRef.current) {
+      clearTimeout(preloadGuardTimerRef.current);
+      preloadGuardTimerRef.current = null;
+    }
+    if (preloadBufferTimerRef.current) {
+      clearTimeout(preloadBufferTimerRef.current);
+      preloadBufferTimerRef.current = null;
+    }
 
     isReadyRef.current = false;
     autoMutedFallbackRef.current = false;
@@ -342,16 +357,20 @@ export const InlineYouTubePlayer: React.FC<InlineYouTubePlayerProps> = ({
 
             if (!activeRef.current) {
               e.target.mute();
+              e.target.setVolume?.(0);
               e.target.playVideo();
-              preloadGuardTimer = setTimeout(() => {
+              preloadGuardTimerRef.current = setTimeout(() => {
+                preloadGuardTimerRef.current = null;
                 if (cancelled || activeRef.current) return;
                 try {
                   e.target.pauseVideo();
-                  e.target.seekTo(0, true);
+                  if ((e.target.getCurrentTime?.() || 0) > 0.25) {
+                    e.target.seekTo(0, true);
+                  }
                 } catch {
                   // ignore
                 }
-              }, 1500);
+              }, 2600);
               return;
             }
 
@@ -384,13 +403,24 @@ export const InlineYouTubePlayer: React.FC<InlineYouTubePlayerProps> = ({
             if (cancelled) return;
             if (e.data === 1) {
               if (!activeRef.current) {
-                if (preloadGuardTimer) clearTimeout(preloadGuardTimer);
-                try {
-                  e.target.mute();
-                  e.target.pauseVideo();
-                  e.target.seekTo(0, true);
-                } catch {
-                  // ignore
+                if (!preloadBufferTimerRef.current) {
+                  preloadBufferTimerRef.current = setTimeout(() => {
+                    preloadBufferTimerRef.current = null;
+                    if (preloadGuardTimerRef.current) {
+                      clearTimeout(preloadGuardTimerRef.current);
+                      preloadGuardTimerRef.current = null;
+                    }
+                    if (cancelled || activeRef.current) return;
+                    try {
+                      e.target.mute();
+                      e.target.pauseVideo();
+                      if ((e.target.getCurrentTime?.() || 0) > 0.25) {
+                        e.target.seekTo(0, true);
+                      }
+                    } catch {
+                      // ignore
+                    }
+                  }, 1100);
                 }
                 return;
               }
@@ -461,7 +491,14 @@ export const InlineYouTubePlayer: React.FC<InlineYouTubePlayerProps> = ({
       isReadyRef.current = false;
       autoMutedFallbackRef.current = false;
       if (autoplayTimer) clearTimeout(autoplayTimer);
-      if (preloadGuardTimer) clearTimeout(preloadGuardTimer);
+      if (preloadGuardTimerRef.current) {
+        clearTimeout(preloadGuardTimerRef.current);
+        preloadGuardTimerRef.current = null;
+      }
+      if (preloadBufferTimerRef.current) {
+        clearTimeout(preloadBufferTimerRef.current);
+        preloadBufferTimerRef.current = null;
+      }
       if (progressInterval) clearInterval(progressInterval);
       if (hideBarTimerRef.current) clearTimeout(hideBarTimerRef.current);
       if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
@@ -490,11 +527,22 @@ export const InlineYouTubePlayer: React.FC<InlineYouTubePlayerProps> = ({
       return;
     }
 
+    if (preloadGuardTimerRef.current) {
+      clearTimeout(preloadGuardTimerRef.current);
+      preloadGuardTimerRef.current = null;
+    }
+    if (preloadBufferTimerRef.current) {
+      clearTimeout(preloadBufferTimerRef.current);
+      preloadBufferTimerRef.current = null;
+    }
+
     let cancelled = false;
     activatedAtRef.current = Date.now();
     setCurrentTime(0);
     try {
-      p.seekTo(0, true);
+      if ((p.getCurrentTime?.() || 0) > 0.25) {
+        p.seekTo(0, true);
+      }
       if (volumeRef.current === 0) {
         p.mute();
         p.setVolume?.(0);

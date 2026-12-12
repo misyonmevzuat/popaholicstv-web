@@ -7,7 +7,6 @@ import {
   Check,
   CheckCircle2,
   CheckSquare,
-  CloudUpload,
   Download,
   ExternalLink,
   FileCode2,
@@ -17,6 +16,7 @@ import {
   Link2,
   ListVideo,
   Loader2,
+  Lock,
   LogOut,
   Mail,
   Megaphone,
@@ -36,28 +36,24 @@ import {
 } from 'lucide-react';
 import { NICHE_CATEGORIES } from '../constants';
 import {
+  FIREBASE_AUTH_SETTINGS_URL,
   isEmbeddedInIframe,
-  resolveGoogleRedirectResult,
   signInWithGooglePopup,
   signInWithGoogleRedirect,
   signOutGoogle,
 } from '../firebase';
-import {
-  fetchCloudCatalogState,
-  markVideoDeletedInCloud,
-  markVideosDeletedBatch,
-  mergeShortsWithCloud,
-  mergeVideosWithCloud,
-  saveCloudVideo,
-  saveCloudVideosBatch,
-  shortToCloudVideoItem,
-} from '../services/firestoreCatalog';
 import {
   detectVideoPlatform,
   parseUniversalVideoInput,
   PLATFORM_LABELS,
   SUPPORTED_NETWORK_BADGES,
 } from '../utils/videoPlatform';
+import {
+  MAX_RICH_DESCRIPTION_LENGTH,
+  plainTextFromRichHtml,
+  sanitizeRichDescriptionHtml,
+} from '../utils/richDescription';
+import { RichDescriptionEditor } from './RichDescriptionEditor';
 import type {
   AdminAuthStatus,
   AdsConfig,
@@ -80,7 +76,7 @@ interface AdminStudioModalProps {
   open: boolean;
   adminToken: string | null;
   signedInEmail?: string | null;
-  onSetAdminToken: (token: string | null) => void;
+  onSetAdminToken: (token: string | null, email?: string | null) => void;
   onSignOutAdmin?: () => Promise<void> | void;
   onClose: () => void;
   onCatalogUpdated: () => void;
@@ -183,7 +179,7 @@ function parseCsvAds(csvText: string): Array<Partial<InFeedAdItem>> {
 export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
   open,
   adminToken,
-  signedInEmail = null,
+  signedInEmail,
   onSetAdminToken,
   onSignOutAdmin,
   onClose,
@@ -194,9 +190,9 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
   const [authStatus, setAuthStatus] = useState<AdminAuthStatus | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [showFallbackOptions, setShowFallbackOptions] = useState(false);
+  const [signingInGoogle, setSigningInGoogle] = useState(false);
   const [showDomainHelp, setShowDomainHelp] = useState(false);
-  const inIframe = useMemo(() => isEmbeddedInIframe(), []);
+  const embeddedInIframe = useMemo(() => isEmbeddedInIframe(), []);
 
   const [activeTab, setActiveTab] = useState<StudioTab>('add-video');
   const [addSubMode, setAddSubMode] = useState<AddSubMode>('single');
@@ -282,10 +278,6 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
     customThumbnailUrl: '',
   });
   const [savingEdit, setSavingEdit] = useState(false);
-  const [cloudVideoIds, setCloudVideoIds] = useState<Set<string>>(() => new Set());
-  const [cloudDeletedIds, setCloudDeletedIds] = useState<Set<string>>(() => new Set());
-  const [cloudQuotaExceeded, setCloudQuotaExceeded] = useState(false);
-  const [syncingCloud, setSyncingCloud] = useState(false);
 
   // Verification state
   const [verifyingCatalog, setVerifyingCatalog] = useState(false);
@@ -356,32 +348,17 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
     if (!adminToken) return;
     setLoadingLibrary(true);
     try {
-      const [res, cloudState] = await Promise.all([
-        fetch('/api/admin/catalog', {
-          headers: { Authorization: `Bearer ${adminToken}` },
-        }),
-        fetchCloudCatalogState().catch(() => ({
-          cloudVideos: [] as VideoItem[],
-          deletedIds: new Set<string>(),
-          cloudVideoIds: new Set<string>(),
-          quotaExceeded: false,
-        })),
-      ]);
+      const res = await fetch('/api/admin/catalog', {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
       if (res.status === 401) {
         onSetAdminToken(null);
         return;
       }
       if (!res.ok) throw new Error('Failed');
       const data = (await res.json()) as { videos: VideoItem[]; shorts: ShortItem[] };
-      const mergedVideos = mergeVideosWithCloud(data.videos || [], cloudState, {
-        prependCloud: true,
-      });
-      const mergedShorts = mergeShortsWithCloud(data.shorts || [], cloudState);
-      setCloudVideoIds(cloudState.cloudVideoIds);
-      setCloudDeletedIds(cloudState.deletedIds);
-      setCloudQuotaExceeded(Boolean(cloudState.quotaExceeded));
-      setLibVideos(mergedVideos);
-      setLibShorts(mergedShorts);
+      setLibVideos(data.videos || []);
+      setLibShorts(data.shorts || []);
     } catch {
       setErrorBanner('Could not load video library.');
     } finally {
@@ -460,52 +437,11 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
   useEffect(() => {
     if (!open) return;
     setAuthError(null);
-    setShowFallbackOptions(false);
     setShowDomainHelp(false);
     setErrorBanner(null);
     setStatusBanner(null);
-
-    void (async () => {
-      try {
-        const redirectedUser = await resolveGoogleRedirectResult();
-        if (redirectedUser) {
-          const token = await redirectedUser.getIdToken();
-          const res = await fetch('/api/admin/status', {
-            cache: 'no-store',
-            headers: { Authorization: `Bearer ${token}` },
-          });
-          const data = (res.ok ? await res.json() : null) as AdminAuthStatus | null;
-          if (data) {
-            setAuthStatus(data);
-            if (data.authorized) {
-              onSetAdminToken(token);
-              return;
-            }
-            onSetAdminToken(null);
-            await signOutGoogle().catch(() => {});
-            setAuthError(
-              data.email
-                ? `"${data.email}" hesabı + Studio yöneticisi olarak yetkili değil. Lütfen yetkili Google hesabını seçin.`
-                : `Google oturumu doğrulanamadı (${data.reason || 'unauthorized'}).`
-            );
-            return;
-          }
-        }
-      } catch (err) {
-        const code = (err as { code?: string })?.code || '';
-        const msg = err instanceof Error ? err.message : '';
-        if (code === 'auth/unauthorized-domain') {
-          setShowDomainHelp(true);
-          setAuthError(
-            `Bu alan adı (${window.location.hostname}) Firebase Authorized Domains listesinde tanımlı değil.`
-          );
-        } else if (code || msg) {
-          setAuthError(`Google yönlendirme girişi tamamlanamadı (${code || msg}).`);
-        }
-      }
-      await checkAuthStatus();
-    })();
-  }, [open, checkAuthStatus, onSetAdminToken]);
+    void checkAuthStatus();
+  }, [open, checkAuthStatus]);
 
   useEffect(() => {
     if (!open || !adminToken) return;
@@ -537,109 +473,88 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
   }, [adsDraft, libVideos.length]);
 
   const handleGoogleSignIn = async () => {
+    if (signingInGoogle) return;
     setAuthError(null);
-    setShowFallbackOptions(false);
     setShowDomainHelp(false);
-    setAuthLoading(true);
+    setSigningInGoogle(true);
     try {
       const user = await signInWithGooglePopup();
-      const token = await user.getIdToken();
+      const idToken = await user.getIdToken(true);
       const res = await fetch('/api/admin/status', {
         cache: 'no-store',
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${idToken}` },
       });
-      const data = (res.ok ? await res.json() : null) as AdminAuthStatus | null;
-      if (!data) {
-        setAuthError('Sunucu doğrulama yanıtı alınamadı. Lütfen tekrar deneyin.');
+      const status = (await res.json().catch(() => null)) as AdminAuthStatus | null;
+      if (!res.ok || !status) {
+        setAuthError('Could not verify your Google session with the server.');
         return;
       }
-      setAuthStatus(data);
-      if (!data.authorized) {
-        onSetAdminToken(null);
+      setAuthStatus(status);
+      if (status.authenticated && status.authorized) {
+        onSetAdminToken(idToken, status.email || user.email || null);
+      } else {
         await signOutGoogle().catch(() => {});
-        if (data.reason === 'token_invalid' || data.reason === 'token_expired') {
-          setAuthError(
-            `Sunucu Google oturum jetonunu doğrulayamadı (${data.reason}). Sayfayı yenileyip tekrar deneyin.`
-          );
-        } else if (data.reason === 'email_unverified') {
-          setAuthError(`"${data.email || 'Google hesabı'}" e-posta adresi doğrulanmamış.`);
-        } else {
-          setAuthError(
-            data.email
-              ? `"${data.email}" hesabı + Studio yöneticisi olarak yetkili değil. Lütfen yetkili Google hesabını seçin.`
-              : 'Bu Google hesabı yönetici olarak yetkilendirilmemiş.'
-          );
-        }
-        return;
+        onSetAdminToken(null, null);
+        setAuthError(
+          status.reason === 'email_unverified'
+            ? 'Your Google account email must be verified.'
+            : `Access denied for ${status.email || user.email || 'this account'}. Only authorized admin emails can open + Studio.`
+        );
       }
-      onSetAdminToken(token);
-    } catch (err) {
-      const code = (err as { code?: string })?.code || '';
-      const rawMessage = err instanceof Error ? err.message : '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        setShowFallbackOptions(true);
-        setAuthError(
-          inIframe
-            ? 'Google giriş penceresi tamamlanmadan kapandı veya önizleme çerçevesi tarafından engellendi.'
-            : 'Google giriş penceresi tamamlanmadan kapatıldı.'
-        );
-      } else if (code === 'auth/popup-blocked') {
-        setShowFallbackOptions(true);
-        setAuthError(
-          'Tarayıcı açılır pencereyi (pop-up) engelledi. Pop-up izni verin veya aşağıdaki alternatif yöntemi kullanın.'
-        );
-      } else if (code === 'auth/unauthorized-domain') {
-        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+    } catch (err: unknown) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'auth/unauthorized-domain') {
         setShowDomainHelp(true);
         setAuthError(
-          `Bu alan adı (${host}) Firebase Yetkili Alan Adları (Authorized Domains) listesinde ekli değil.`
+          `This domain (${typeof window !== 'undefined' ? window.location.hostname : ''}) is not listed in Firebase Authentication Authorized Domains.`
         );
-      } else if (code === 'auth/internal-error' || code === 'auth/operation-not-supported-in-this-environment') {
-        setShowFallbackOptions(true);
+      } else if (code === 'auth/popup-blocked') {
         setAuthError(
-          `Tarayıcı oturum penceresini açamadı (${code}). Aşağıdaki alternatif giriş seçeneğini kullanın.`
+          'Popup was blocked by your browser. Click "Continue via Google Redirect" below or allow popups.'
         );
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setAuthError('Google sign-in popup was closed before completing.');
       } else {
-        setShowFallbackOptions(true);
-        setAuthError(`Google girişi tamamlanamadı (${code || rawMessage || 'unknown_error'}).`);
+        setAuthError(
+          err instanceof Error ? err.message : 'Google Sign-In failed. Please try again.'
+        );
       }
     } finally {
-      setAuthLoading(false);
+      setSigningInGoogle(false);
     }
   };
 
   const handleGoogleRedirectSignIn = async () => {
     setAuthError(null);
-    setAuthLoading(true);
+    setSigningInGoogle(true);
     try {
       await signInWithGoogleRedirect();
     } catch (err) {
-      const code = (err as { code?: string })?.code || '';
-      const rawMessage = err instanceof Error ? err.message : '';
-      setAuthLoading(false);
-      if (code === 'auth/unauthorized-domain') {
-        const host = typeof window !== 'undefined' ? window.location.hostname : '';
-        setShowDomainHelp(true);
-        setAuthError(
-          `Bu alan adı (${host}) Firebase Yetkili Alan Adları (Authorized Domains) listesinde ekli değil.`
-        );
-      } else {
-        setAuthError(`Yönlendirme ile giriş başlatılamadı (${code || rawMessage || 'unknown_error'}).`);
-      }
+      setSigningInGoogle(false);
+      setAuthError(
+        err instanceof Error ? err.message : 'Could not start Google Redirect sign-in.'
+      );
     }
   };
 
   const handleGoogleSignOut = async () => {
     setAuthError(null);
-    setShowFallbackOptions(false);
-    setShowDomainHelp(false);
     if (onSignOutAdmin) {
       await onSignOutAdmin();
     } else {
-      await signOutGoogle();
-      onSetAdminToken(null);
+      await signOutGoogle().catch(() => {});
+      onSetAdminToken(null, null);
     }
-    setAuthStatus({ mode: 'google', authenticated: false, authorized: false, email: null });
+    setAuthStatus({
+      mode: 'google',
+      authenticated: false,
+      authorized: false,
+      email: null,
+      reason: null,
+    });
   };
 
   // Single Video Add handler
@@ -660,7 +575,7 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
           slug: singleSlug.trim(),
           category: singleCategory,
           tags: singleTags,
-          description: singleDescription.trim(),
+          description: sanitizeRichDescriptionHtml(singleDescription, MAX_RICH_DESCRIPTION_LENGTH),
           pinned: singlePinned,
         }),
       });
@@ -673,22 +588,8 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
         setErrorBanner(data.error || 'Could not add video.');
         return;
       }
-      const savedCloud = await saveCloudVideo(data.video, {
-        knownDeletedIds: cloudDeletedIds,
-        knownCloudIds: cloudVideoIds,
-      });
-      setCloudVideoIds((prev) => {
-        const next = new Set(prev);
-        next.add(savedCloud.id);
-        return next;
-      });
-      setCloudDeletedIds((prev) => {
-        if (!prev.has(savedCloud.id)) return prev;
-        const next = new Set(prev);
-        next.delete(savedCloud.id);
-        return next;
-      });
-      setLibVideos((prev) => [savedCloud, ...prev.filter((v) => v.id !== savedCloud.id)]);
+      const saved = data.video;
+      setLibVideos((prev) => [saved, ...prev.filter((v) => v.id !== saved.id)]);
       setSingleTitle('');
       setSingleVideoUrl('');
       setSingleCustomThumbnail('');
@@ -697,10 +598,10 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
       setSingleTags('');
       setSingleDescription('');
       setSinglePinned(false);
-      setStatusBanner(`Published "${savedCloud.title}" at /${savedCloud.slug}/ (Buluta kalıcı kaydedildi)`);
+      setStatusBanner(`Published "${saved.title}" at /${saved.slug}/ (VPS sunucusuna kaydedildi)`);
       onCatalogUpdated();
     } catch {
-      setErrorBanner('Network or cloud sync error while adding video.');
+      setErrorBanner('Network error while adding video to VPS.');
     } finally {
       setSavingSingleVideo(false);
     }
@@ -761,16 +662,7 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
           setErrorBanner('Could not remove unplayable videos.');
           return;
         }
-        await markVideosDeletedBatch(youtubeIds);
         const removedSet = new Set(youtubeIds);
-        setCloudDeletedIds((prev) => {
-          const next = new Set(prev);
-          youtubeIds.forEach((id) => {
-            next.add(id);
-            next.add(`yt-${id}`);
-          });
-          return next;
-        });
         setLibVideos((prev) => prev.filter((v) => !removedSet.has(v.youtubeId)));
         setLibShorts((prev) => prev.filter((s) => !removedSet.has(s.youtubeId)));
         setLastVerifyReport((prev) => {
@@ -829,26 +721,10 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
         setErrorBanner(data.error || 'Import failed.');
         return;
       }
-      const cloudBatchItems: VideoItem[] = [
-        ...(data.videos || []),
-        ...(data.shorts || []).map((s) => shortToCloudVideoItem(s)),
-      ];
-      if (cloudBatchItems.length > 0) {
-        await saveCloudVideosBatch(
-          cloudBatchItems,
-          new Set(cloudVideoIds),
-          new Set(cloudDeletedIds)
-        );
-        setCloudVideoIds((prev) => {
-          const next = new Set(prev);
-          cloudBatchItems.forEach((v) => next.add(v.id));
-          return next;
-        });
-      }
       const importedSet = new Set(items.map((i) => i.youtubeId));
       markImportedInList(importedSet);
       setStatusBanner(
-        `Saved ${data.addedVideos ?? 0} videos (buluta kalıcı) and ${data.addedShorts ?? 0} Shorts. Total library: ${data.totalVideos ?? 0} videos.`
+        `Saved ${data.addedVideos ?? 0} videos and ${data.addedShorts ?? 0} Shorts to VPS. Total library: ${data.totalVideos ?? 0} videos.`
       );
       void loadLibrary();
       onCatalogUpdated();
@@ -1088,58 +964,30 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
       const res = await fetch(`/api/admin/catalog/video/${encodeURIComponent(videoId)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', ...authHeaders },
-        body: JSON.stringify(editDraft),
+        body: JSON.stringify({
+          ...editDraft,
+          description: sanitizeRichDescriptionHtml(
+            editDraft.description,
+            MAX_RICH_DESCRIPTION_LENGTH
+          ),
+        }),
       });
       if (res.status === 401) {
         onSetAdminToken(null);
         return;
       }
-
-      let updatedVideo: VideoItem | undefined;
-      if (res.status === 404) {
-        const localExisting = libVideos.find((v) => v.id === videoId);
-        if (!localExisting) {
-          setErrorBanner('Video not found.');
-          return;
-        }
-        const parsedSource = parseUniversalVideoInput(editDraft.videoUrl);
-        const catObj = NICHE_CATEGORIES.find((c) => c.id === editDraft.category);
-        const trimmedCustomThumb = editDraft.customThumbnailUrl.trim();
-        updatedVideo = {
-          ...localExisting,
-          title: editDraft.title.trim() || localExisting.title,
-          description: editDraft.description.trim() || undefined,
-          category: editDraft.category,
-          categoryLabel: catObj?.label || localExisting.categoryLabel,
-          slug: editDraft.slug.trim() || localExisting.slug,
-          youtubeId: parsedSource?.youtubeId ?? localExisting.youtubeId,
-          platform: parsedSource?.platform ?? localExisting.platform,
-          embedUrl: parsedSource?.embedUrl ?? localExisting.embedUrl,
-          sourceUrl: parsedSource?.sourceUrl ?? localExisting.sourceUrl,
-          customThumbnailUrl: trimmedCustomThumb || undefined,
-          thumbnailUrl: trimmedCustomThumb || parsedSource?.thumbnailUrl || localExisting.thumbnailUrl,
-        };
-      } else {
-        const data = (await res.json()) as { video?: VideoItem; error?: string };
-        if (!res.ok || !data.video) {
-          setErrorBanner(data.error || 'Could not save video changes.');
-          return;
-        }
-        updatedVideo = data.video;
+      const data = (await res.json().catch(() => null)) as {
+        video?: VideoItem;
+        error?: string;
+      } | null;
+      if (!res.ok || !data?.video) {
+        setErrorBanner(data?.error || 'Could not save video changes.');
+        return;
       }
-
-      const cloudSaved = await saveCloudVideo(updatedVideo, {
-        knownDeletedIds: cloudDeletedIds,
-        knownCloudIds: cloudVideoIds,
-      });
-      setCloudVideoIds((prev) => {
-        const next = new Set(prev);
-        next.add(cloudSaved.id);
-        return next;
-      });
-      setLibVideos((prev) => prev.map((v) => (v.id === videoId ? cloudSaved : v)));
+      const saved = data.video;
+      setLibVideos((prev) => prev.map((v) => (v.id === videoId ? saved : v)));
       setEditingVideoId(null);
-      setStatusBanner(`Updated "${cloudSaved.title}" (/${cloudSaved.slug}/)`);
+      setStatusBanner(`Updated "${saved.title}" (/${saved.slug}/)`);
       onCatalogUpdated();
     } catch {
       setErrorBanner('Failed to save video edits.');
@@ -1157,28 +1005,19 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
         headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({ pinned: nextPinned }),
       });
-      let updatedVideo: VideoItem | null = null;
-      if (res.ok) {
-        const data = (await res.json()) as { video: VideoItem };
-        updatedVideo = data.video;
-      } else if (res.status === 404) {
-        updatedVideo = { ...video, pinned: nextPinned };
+      if (res.status === 401) {
+        onSetAdminToken(null);
+        return;
       }
-      if (updatedVideo) {
-        const cloudSaved = await saveCloudVideo(updatedVideo, {
-          knownDeletedIds: cloudDeletedIds,
-          knownCloudIds: cloudVideoIds,
-        });
-        setCloudVideoIds((prev) => {
-          const next = new Set(prev);
-          next.add(cloudSaved.id);
-          return next;
-        });
-        setLibVideos((prev) => prev.map((v) => (v.id === video.id ? cloudSaved : v)));
-        onCatalogUpdated();
+      if (!res.ok) {
+        setErrorBanner('Could not update pin state on VPS.');
+        return;
       }
+      const data = (await res.json()) as { video: VideoItem };
+      setLibVideos((prev) => prev.map((v) => (v.id === video.id ? data.video : v)));
+      onCatalogUpdated();
     } catch {
-      setErrorBanner('Could not update pin state in cloud.');
+      setErrorBanner('Could not update pin state on VPS.');
     }
   };
 
@@ -1186,16 +1025,6 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
     if (!adminToken) return;
     setErrorBanner(null);
     try {
-      if (kind === 'video') {
-        const target = libVideos.find((v) => v.id === id);
-        await markVideoDeletedInCloud(target || id);
-      } else {
-        const targetShort = libShorts.find((s) => s.id === id);
-        await markVideoDeletedInCloud(
-          targetShort?.youtubeId ? { id, youtubeId: targetShort.youtubeId } : id
-        );
-      }
-
       const url =
         kind === 'video'
           ? `/api/videos/${encodeURIComponent(id)}`
@@ -1214,67 +1043,15 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
         return;
       }
       if (kind === 'video') {
-        setCloudVideoIds((prev) => {
-          const next = new Set(prev);
-          next.delete(id);
-          return next;
-        });
-        setCloudDeletedIds((prev) => {
-          const next = new Set(prev);
-          next.add(id);
-          return next;
-        });
         setLibVideos((prev) => prev.filter((v) => v.id !== id));
-        setStatusBanner('Video permanently deleted (cloud + server).');
+        setStatusBanner('Video permanently deleted from VPS.');
       } else {
-        setCloudDeletedIds((prev) => {
-          const next = new Set(prev);
-          next.add(id);
-          return next;
-        });
         setLibShorts((prev) => prev.filter((s) => s.id !== id));
-        setStatusBanner('Short permanently deleted (cloud + server).');
+        setStatusBanner('Short permanently deleted from VPS.');
       }
       onCatalogUpdated();
     } catch {
-      setErrorBanner('Network or cloud error while deleting item.');
-    }
-  };
-
-  const unsyncedCloudItems = useMemo(() => {
-    const unsyncedVideos = libVideos.filter(
-      (v) => (v.wpId >= 1_000_000_000_000 || Boolean(v.pinned)) && !cloudVideoIds.has(v.id)
-    );
-    const unsyncedShorts = libShorts
-      .filter((s) => !cloudVideoIds.has(s.id))
-      .map((s) => shortToCloudVideoItem(s));
-    return [...unsyncedVideos, ...unsyncedShorts];
-  }, [cloudVideoIds, libShorts, libVideos]);
-
-  const handleSyncRecentVideosToCloud = async () => {
-    if (!adminToken || unsyncedCloudItems.length === 0) return;
-    setSyncingCloud(true);
-    setErrorBanner(null);
-    setStatusBanner(null);
-    try {
-      const savedCount = await saveCloudVideosBatch(
-        unsyncedCloudItems,
-        new Set(cloudVideoIds),
-        new Set(cloudDeletedIds)
-      );
-      setCloudVideoIds((prev) => {
-        const next = new Set(prev);
-        unsyncedCloudItems.forEach((v) => next.add(v.id));
-        return next;
-      });
-      setStatusBanner(
-        `${savedCount} video/short Buluta (Firestore) kalıcı aktarıldı. Artık tarayıcıda (popaholicstv.com) da görünür ve silinmez.`
-      );
-      onCatalogUpdated();
-    } catch {
-      setErrorBanner('Buluta yedekleme sırasında hata oluştu. Lütfen tekrar deneyin.');
-    } finally {
-      setSyncingCloud(false);
+      setErrorBanner('Network error while deleting item.');
     }
   };
 
@@ -1468,18 +1245,6 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
       if (!res.ok) {
         setErrorBanner(data.error || 'WordPress import failed.');
         return;
-      }
-      if (data.videos && data.videos.length > 0) {
-        await saveCloudVideosBatch(
-          data.videos.slice(0, 400),
-          new Set(cloudVideoIds),
-          new Set(cloudDeletedIds)
-        );
-        setCloudVideoIds((prev) => {
-          const next = new Set(prev);
-          data.videos!.slice(0, 400).forEach((v) => next.add(v.id));
-          return next;
-        });
       }
       setStatusBanner(
         `Imported ${data.importedCount ?? 0} WordPress videos (${data.skippedDuplicates ?? 0} duplicates skipped). Sample slugs: ${(data.sampleSlugs || []).join(', ')}`
@@ -1817,7 +1582,7 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
                     </p>
                     {item.description && (
                       <p className="text-[11px] text-zinc-400 dark:text-zinc-500 mt-0.5 line-clamp-1">
-                        {item.description}
+                        {plainTextFromRichHtml(item.description)}
                       </p>
                     )}
                   </div>
@@ -1909,11 +1674,9 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
           <div className="flex items-center gap-1.5">
             {isAuthenticated && (
               <>
-                {(authStatus?.email || signedInEmail) && (
-                  <span className="hidden md:inline-flex items-center px-2.5 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-800 text-[11px] font-medium text-zinc-600 dark:text-zinc-300">
-                    {authStatus?.email || signedInEmail}
-                  </span>
-                )}
+                <span className="hidden md:inline-flex items-center px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 text-[11px] font-medium max-w-[200px] truncate">
+                  {signedInEmail || authStatus?.email || 'Admin'}
+                </span>
                 <button
                   type="button"
                   onClick={() => void handleGoogleSignOut()}
@@ -1942,35 +1705,31 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
             <div className="max-w-sm mx-auto py-8 space-y-5">
               <div className="flex flex-col items-center text-center space-y-2">
                 <span className="w-12 h-12 rounded-2xl bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center text-[#C8641B] dark:text-[#EE8B42]">
-                  <ShieldCheck className="w-6 h-6" />
+                  <Lock className="w-6 h-6" />
                 </span>
                 <h3 className="text-lg font-bold text-zinc-900 dark:text-zinc-50">
-                  Google ile Yönetici Girişi
+                  Admin Studio Sign In
                 </h3>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-                  Giriş yaparken hangi Google hesabını kullanacağınız sorulur; otomatik giriş yapılmaz.
+                  Sign in with your authorized Google account to manage videos, descriptions, comments, ads, and SEO settings. All site data is served directly from the local server.
                 </p>
               </div>
 
-              {(authError || (!authLoading && signedInEmail && !adminToken)) && (
+              {authError && (
                 <div className="text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 rounded-xl px-3.5 py-2.5 text-center space-y-2">
-                  <p>
-                    {authError ||
-                      `"${signedInEmail}" hesabı + Studio yöneticisi olarak yetkili değil.`}
-                  </p>
+                  <p>{authError}</p>
                   {showDomainHelp && typeof window !== 'undefined' && (
-                    <div className="pt-1 border-t border-red-200/70 dark:border-red-900/40 text-[11px] text-zinc-700 dark:text-zinc-300 space-y-1.5">
+                    <div className="pt-1 border-t border-red-200/70 dark:border-red-800/50 text-[11px] space-y-1.5">
                       <p>
-                        Firebase Console → Authentication → Settings → Authorized domains bölümüne{' '}
-                        <strong className="font-mono">{window.location.hostname}</strong> alan adını ekleyin.
+                        Add <span className="font-mono font-semibold">{window.location.hostname}</span> under Authorized Domains in Firebase Authentication.
                       </p>
                       <a
-                        href="https://console.firebase.google.com/project/gen-lang-client-0083116558/authentication/settings"
+                        href={FIREBASE_AUTH_SETTINGS_URL}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 font-semibold text-[#C8641B] dark:text-[#EE8B42] hover:underline"
+                        className="inline-flex items-center gap-1 font-semibold underline"
                       >
-                        <span>Firebase Yetkili Alan Adlarını Aç</span>
+                        <span>Open Firebase Auth Settings</span>
                         <ExternalLink className="w-3 h-3" />
                       </a>
                     </div>
@@ -1981,72 +1740,32 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
               <div className="space-y-2.5">
                 <button
                   type="button"
-                  disabled={authLoading}
+                  disabled={signingInGoogle || authLoading}
                   onClick={() => void handleGoogleSignIn()}
-                  className="w-full min-h-[46px] px-4 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 text-zinc-900 dark:text-zinc-100 text-sm font-semibold inline-flex items-center justify-center gap-2.5 hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-50 transition-colors shadow-xs"
+                  className="w-full min-h-[46px] px-4 rounded-xl bg-[#E07E33] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 hover:opacity-95 disabled:opacity-50 transition-opacity shadow-xs"
                 >
-                  {authLoading ? (
-                    <Loader2 className="w-4 h-4 animate-spin text-[#E07E33]" />
+                  {signingInGoogle || authLoading ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
                   ) : (
-                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                      <path
-                        fill="#4285F4"
-                        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-                      />
-                      <path
-                        fill="#34A853"
-                        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
-                      />
-                      <path
-                        fill="#FBBC05"
-                        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
-                      />
-                      <path
-                        fill="#EA4335"
-                        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
-                      />
-                    </svg>
+                    <ShieldCheck className="w-4 h-4" />
                   )}
                   <span>
-                    {authLoading
-                      ? 'Google Hesap Seçimi Açılıyor...'
-                      : signedInEmail
-                      ? 'Farklı Google Hesabı Seç'
-                      : 'Google Hesabı Seç ve Giriş Yap'}
+                    {signingInGoogle
+                      ? 'Signing in with Google...'
+                      : authLoading
+                      ? 'Checking session...'
+                      : 'Sign in with Google'}
                   </span>
                 </button>
 
-                {showFallbackOptions && !inIframe && (
+                {!embeddedInIframe && (
                   <button
                     type="button"
-                    disabled={authLoading}
+                    disabled={signingInGoogle || authLoading}
                     onClick={() => void handleGoogleRedirectSignIn()}
-                    className="w-full min-h-[40px] px-4 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs font-semibold text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 inline-flex items-center justify-center gap-2"
+                    className="w-full min-h-[40px] px-4 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
                   >
-                    <span>Pop-up çalışmıyorsa Yönlendirme ile Giriş Yap</span>
-                  </button>
-                )}
-
-                {inIframe && typeof window !== 'undefined' && (
-                  <a
-                    href={window.location.href}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="w-full min-h-[40px] px-4 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs font-semibold text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 inline-flex items-center justify-center gap-1.5"
-                  >
-                    <span>Pop-up engelleniyorsa Yeni Sekmede Aç</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
-                )}
-
-                {signedInEmail && (
-                  <button
-                    type="button"
-                    disabled={authLoading}
-                    onClick={() => void handleGoogleSignOut()}
-                    className="w-full min-h-[40px] rounded-xl border border-zinc-200 dark:border-zinc-800 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                  >
-                    Çıkış Yap ({signedInEmail})
+                    Continue via Google Redirect (if popup blocked)
                   </button>
                 )}
               </div>
@@ -2088,50 +1807,6 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
                   </p>
                 </div>
               </div>
-
-              {!loadingLibrary && cloudQuotaExceeded && (
-                <div className="flex items-start gap-2.5 rounded-xl border border-amber-300/60 dark:border-amber-800/60 bg-amber-50/90 dark:bg-amber-950/30 px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
-                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
-                  <div className="space-y-0.5">
-                    <p className="font-bold">
-                      Firestore günlük ücretsiz okuma kotası doldu — Yerel önbellek modu aktif
-                    </p>
-                    <p className="text-[11px] opacity-90">
-                      Site şu an yerel sunucu kataloğuyla sorunsuz çalışmaya devam ediyor. Bulut kotası günlük olarak otomatik sıfırlanır (veya Firebase Console üzerinden Blaze plana yükseltilebilir).
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {!loadingLibrary && !cloudQuotaExceeded && unsyncedCloudItems.length > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E07E33]/40 bg-[#E07E33]/10 dark:bg-[#E07E33]/15 px-4 py-3">
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <p className="text-xs font-bold text-zinc-900 dark:text-zinc-50">
-                      Buluta Aktarılmayı Bekleyen {unsyncedCloudItems.length} Video/Short Var
-                    </p>
-                    <p className="text-[11px] text-zinc-600 dark:text-zinc-300">
-                      Bu içerikler şu an sadece yerel sunucuda kayıtlı; tarayıcıda (popaholicstv.com) görünmesi için Buluta Aktar&apos;a tıklayın.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={syncingCloud}
-                    onClick={() => void handleSyncRecentVideosToCloud()}
-                    className="min-h-[38px] px-4 rounded-xl bg-[#E07E33] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-95 disabled:opacity-50 shrink-0"
-                  >
-                    {syncingCloud ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <CloudUpload className="w-3.5 h-3.5" />
-                    )}
-                    <span>
-                      {syncingCloud
-                        ? 'Buluta Aktarılıyor...'
-                        : `Buluta Aktar (${unsyncedCloudItems.length})`}
-                    </span>
-                  </button>
-                </div>
-              )}
 
               {/* Organized Dashboard Tabs */}
               <div className="flex items-center gap-1.5 border-b border-zinc-200 dark:border-zinc-800 pb-3 overflow-x-auto no-scrollbar">
@@ -2367,14 +2042,14 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
 
                       <div className="sm:col-span-2">
                         <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
-                          SEO Meta Description
+                          Video Description (Rich Editor — preserves bold headings &amp; copy-paste)
                         </label>
-                        <textarea
-                          rows={2}
+                        <RichDescriptionEditor
                           value={singleDescription}
-                          onChange={(e) => setSingleDescription(e.target.value)}
-                          placeholder="Concise SEO summary shown in meta description & VideoObject JSON-LD schema..."
-                          className="w-full p-3 rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm focus:outline-none focus:border-[#E07E33]"
+                          onChange={setSingleDescription}
+                          minHeightClass="min-h-[110px]"
+                          maxLength={MAX_RICH_DESCRIPTION_LENGTH}
+                          ariaLabel="Publish video description editor"
                         />
                       </div>
 
@@ -2696,25 +2371,6 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
                     </div>
 
                     <div className="flex items-center gap-2">
-                      {unsyncedCloudItems.length > 0 && (
-                        <button
-                          type="button"
-                          disabled={syncingCloud}
-                          onClick={() => void handleSyncRecentVideosToCloud()}
-                          className="min-h-[38px] px-3.5 rounded-xl bg-[#E07E33] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-95 disabled:opacity-50"
-                        >
-                          {syncingCloud ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <CloudUpload className="w-3.5 h-3.5" />
-                          )}
-                          <span>
-                            {syncingCloud
-                              ? 'Yedekleniyor...'
-                              : `Buluta Aktar (${unsyncedCloudItems.length})`}
-                          </span>
-                        </button>
-                      )}
                       <button
                         type="button"
                         disabled={verifyingCatalog}
@@ -2759,7 +2415,7 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
                         </p>
                         <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-sans font-medium">
                           <CheckCircle2 className="w-3 h-3" />
-                          <span>Bulutta (Firestore): {cloudVideoIds.size} video kalıcı</span>
+                          <span>VPS Sunucu Kataloğu Aktif ({libVideos.length} video)</span>
                         </span>
                       </div>
                       {filteredLibVideos.slice(0, 150).map((video) => {
@@ -2971,20 +2627,21 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
                                     ))}
                                   </select>
                                 </div>
-                                <div>
+                                <div className="sm:col-span-2">
                                   <label className="block text-[11px] font-medium text-zinc-500 mb-1">
-                                    SEO Description
+                                    Video Description (Rich Editor)
                                   </label>
-                                  <input
-                                    type="text"
+                                  <RichDescriptionEditor
                                     value={editDraft.description}
-                                    onChange={(e) =>
+                                    onChange={(nextHtml) =>
                                       setEditDraft((prev) => ({
                                         ...prev,
-                                        description: e.target.value,
+                                        description: nextHtml,
                                       }))
                                     }
-                                    className="w-full min-h-[36px] px-2.5 rounded-lg bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-xs"
+                                    minHeightClass="min-h-[110px]"
+                                    maxLength={MAX_RICH_DESCRIPTION_LENGTH}
+                                    ariaLabel="Edit video description editor"
                                   />
                                 </div>
                                 <div className="sm:col-span-2 flex justify-end gap-2">
@@ -3803,9 +3460,12 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
                       <div className="pt-4 border-t border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400">
                         <span>
                           Authenticated via Google Sign-In
-                          {(authStatus?.email || signedInEmail) ? (
-                            <> as <strong className="text-zinc-800 dark:text-zinc-200">{authStatus?.email || signedInEmail}</strong></>
-                          ) : null}
+                          {(signedInEmail || authStatus?.email)
+                            ? ` (${signedInEmail || authStatus?.email})`
+                            : ''}
+                        </span>
+                        <span>
+                          Catalog &amp; settings stored locally in <span className="font-mono">data/</span> (zero Firestore).
                         </span>
                       </div>
                     </>

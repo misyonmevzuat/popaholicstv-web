@@ -16,11 +16,10 @@ import {
 import { AdminStudioModal } from './components/AdminStudioModal';
 import { FooterSection, type LegalModalKind } from './components/FooterSection';
 import { InFeedAdSlot } from './components/InFeedAdSlot';
+import { preloadYouTubeIframeApi } from './components/InlineYouTubePlayer';
 import { ShortsFeed } from './components/ShortsFeed';
 import { SidebarAdBox } from './components/SidebarAdBox';
 import { VideoCard } from './components/VideoCard';
-import { usePersonalization } from './hooks/usePersonalization';
-import { useTheme } from './hooks/useTheme';
 import {
   auth,
   consumeGoogleRedirectPendingFlag,
@@ -29,16 +28,20 @@ import {
   resolveGoogleRedirectResult,
   signOutGoogle,
 } from './firebase';
+import { usePersonalization } from './hooks/usePersonalization';
+import { useTheme } from './hooks/useTheme';
 import {
-  type CloudCatalogState,
-  fetchCloudCatalogState,
-  isVideoDeletedInCloud,
-  markVideoDeletedInCloud,
-  mergeShortsWithCloud,
-  mergeVideosWithCloud,
-} from './services/firestoreCatalog';
+  fetchCommentCountsMap,
+  normalizeCommentVideoId,
+} from './services/commentsApi';
+import {
+  MAX_RICH_DESCRIPTION_LENGTH,
+  plainTextFromRichHtml,
+  sanitizeRichDescriptionHtml,
+} from './utils/richDescription';
 import { detectVideoPlatform } from './utils/videoPlatform';
 import type {
+  AdminAuthStatus,
   AdsConfig,
   PublicBootstrapResponse,
   ShortItem,
@@ -173,21 +176,8 @@ export default function App() {
     null
   );
   const [legalModal, setLegalModal] = useState<LegalModalKind>(null);
-  const [cloudState, setCloudState] = useState<CloudCatalogState>(() => ({
-    cloudVideos: [],
-    deletedIds: new Set<string>(),
-    cloudVideoIds: new Set<string>(),
-  }));
-  const cloudStateRef = useRef<CloudCatalogState>(cloudState);
-  cloudStateRef.current = cloudState;
-
-  useEffect(() => {
-    try {
-      window.sessionStorage.removeItem('popaholics_admin_token');
-    } catch {
-      // ignore storage restrictions
-    }
-  }, []);
+  const [commentCounts, setCommentCounts] = useState<Record<string, number>>({});
+  const [idleFocusIndex, setIdleFocusIndex] = useState(0);
 
   useEffect(() => {
     if (!adminNotice) return;
@@ -195,82 +185,84 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [adminNotice]);
 
-  const setAdminToken = useCallback((nextToken: string | null) => {
+  const setAdminToken = useCallback((nextToken: string | null, email?: string | null) => {
     setAdminTokenState(nextToken);
     setAdminVerified(Boolean(nextToken));
-  }, []);
-
-  const handleSignOutAdmin = useCallback(async () => {
-    try {
-      await signOutGoogle();
-    } catch {
-      // ignore sign-out errors
-    } finally {
-      setAdminTokenState(null);
-      setAdminVerified(false);
+    if (!nextToken) {
       setAdminUserEmail(null);
+    } else if (email !== undefined) {
+      setAdminUserEmail(email);
     }
   }, []);
 
   useEffect(() => {
-    let active = true;
-    const isRedirectReturn = consumeGoogleRedirectPendingFlag();
-    if (isRedirectReturn) {
-      setShowStudioModal(true);
-      void resolveGoogleRedirectResult().catch(() => null);
-    }
+    let cancelled = false;
+    const hadRedirectPending = consumeGoogleRedirectPendingFlag();
+
+    void resolveGoogleRedirectResult()
+      .then((user) => {
+        if (!cancelled && (hadRedirectPending || user)) {
+          setShowStudioModal(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled && hadRedirectPending) {
+          setShowStudioModal(true);
+        }
+      });
 
     const unsubscribe = onIdTokenChanged(auth, async (user) => {
-      if (!active) return;
-      if (!user) {
+      if (cancelled) return;
+      if (!user || !isExplicitAuthSessionActive()) {
         setAdminTokenState(null);
         setAdminVerified(false);
         setAdminUserEmail(null);
         return;
       }
 
-      if (!isExplicitAuthSessionActive()) {
-        setAdminTokenState(null);
-        setAdminVerified(false);
-        setAdminUserEmail(null);
-        void signOutGoogle().catch(() => {});
-        return;
-      }
-
-      setAdminUserEmail(user.email || null);
       try {
-        const token = await user.getIdToken();
+        const idToken = await user.getIdToken();
+        if (cancelled) return;
         const res = await fetch('/api/admin/status', {
           cache: 'no-store',
-          headers: { Authorization: `Bearer ${token}` },
+          headers: { Authorization: `Bearer ${idToken}` },
         });
-        if (!active) return;
-        const data = (res.ok ? await res.json() : null) as {
-          authenticated?: boolean;
-          authorized?: boolean;
-          email?: string | null;
-        } | null;
-        if (data?.email) {
-          setAdminUserEmail(data.email);
+        if (cancelled) return;
+        if (res.ok) {
+          const status = (await res.json()) as AdminAuthStatus;
+          if (status.authenticated && status.authorized) {
+            setAdminTokenState(idToken);
+            setAdminVerified(true);
+            setAdminUserEmail(status.email || user.email || null);
+            return;
+          }
         }
-        if (data?.authorized) {
-          setAdminTokenState(token);
-          setAdminVerified(true);
-        } else {
+        setAdminTokenState(null);
+        setAdminVerified(false);
+        setAdminUserEmail(user.email || null);
+      } catch {
+        if (!cancelled) {
           setAdminTokenState(null);
           setAdminVerified(false);
         }
-      } catch {
-        if (!active) return;
-        setAdminTokenState(null);
-        setAdminVerified(false);
       }
     });
 
     return () => {
-      active = false;
+      cancelled = true;
       unsubscribe();
     };
+  }, []);
+
+  const handleSignOutAdmin = useCallback(async () => {
+    setAdminTokenState(null);
+    setAdminVerified(false);
+    setAdminUserEmail(null);
+    try {
+      await signOutGoogle();
+    } catch {
+      // ignore sign-out errors
+    }
   }, []);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -293,21 +285,13 @@ export default function App() {
     }
   }, []);
 
-  const refreshCloudState = useCallback(async (): Promise<CloudCatalogState> => {
-    try {
-      const next = await fetchCloudCatalogState();
-      cloudStateRef.current = next;
-      setCloudState(next);
-      return next;
-    } catch {
-      return cloudStateRef.current;
-    }
-  }, []);
-
   useEffect(() => {
+    preloadYouTubeIframeApi();
     void fetchPublicBootstrap();
-    void refreshCloudState();
-  }, [fetchPublicBootstrap, refreshCloudState]);
+    void fetchCommentCountsMap()
+      .then((counts) => setCommentCounts(counts))
+      .catch(() => {});
+  }, [fetchPublicBootstrap]);
 
   // Listen for browser back/forward navigation between / and /{slug}/
   useEffect(() => {
@@ -331,10 +315,6 @@ export default function App() {
     let cancelled = false;
     setSlugLoading(true);
     setSlugNotFound(false);
-    const cloudSnapshot = cloudStateRef.current;
-    const cloudMatch = cloudSnapshot.cloudVideos.find(
-      (v) => v.slug === routeSlug && !isVideoDeletedInCloud(v, cloudSnapshot.deletedIds)
-    );
 
     fetch(`/api/video-by-slug/${encodeURIComponent(routeSlug)}`)
       .then((res) => {
@@ -343,50 +323,12 @@ export default function App() {
       })
       .then((data) => {
         if (cancelled) return;
-        const activeCloud = cloudStateRef.current;
-        if (isVideoDeletedInCloud(data.video, activeCloud.deletedIds)) {
-          if (cloudMatch) {
-            setSlugVideo(cloudMatch);
-            setSlugRelated([]);
-            setPlayingVideoId(cloudMatch.id);
-            return;
-          }
-          setSlugVideo(null);
-          setSlugNotFound(true);
-          return;
-        }
-        const cloudOverride = activeCloud.cloudVideos.find((cv) => cv.id === data.video.id);
-        const resolvedVideo = cloudOverride
-          ? {
-              ...cloudOverride,
-              viewCount: Math.max(cloudOverride.viewCount ?? 0, data.video.viewCount ?? 0),
-            }
-          : data.video;
-        const resolvedRelated = mergeVideosWithCloud(data.related || [], activeCloud);
-        setSlugVideo(resolvedVideo);
-        setSlugRelated(resolvedRelated);
-        setPlayingVideoId(resolvedVideo.id);
+        setSlugVideo(data.video);
+        setSlugRelated(data.related || []);
+        setPlayingVideoId(data.video.id);
       })
       .catch(() => {
         if (cancelled) return;
-        const activeCloud = cloudStateRef.current;
-        const fallbackCloudVideo = activeCloud.cloudVideos.find(
-          (v) => v.slug === routeSlug && !isVideoDeletedInCloud(v, activeCloud.deletedIds)
-        );
-        if (fallbackCloudVideo) {
-          const relatedFromCloud = activeCloud.cloudVideos
-            .filter(
-              (v) =>
-                v.id !== fallbackCloudVideo.id &&
-                v.category === fallbackCloudVideo.category &&
-                !isVideoDeletedInCloud(v, activeCloud.deletedIds)
-            )
-            .slice(0, 4);
-          setSlugVideo(fallbackCloudVideo);
-          setSlugRelated(relatedFromCloud);
-          setPlayingVideoId(fallbackCloudVideo.id);
-          return;
-        }
         setSlugVideo(null);
         setSlugNotFound(true);
       })
@@ -397,15 +339,16 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [cloudState, routeSlug]);
+  }, [routeSlug]);
 
   // Dynamically sync <title>, <meta description>, og tags, and VideoObject JSON-LD schema
   useEffect(() => {
     const activeDocTitle = slugVideo
       ? `${slugVideo.title} — Popaholics TV`
       : siteSettings.siteTitle;
+    const slugPlainDesc = slugVideo ? plainTextFromRichHtml(slugVideo.description || '') : '';
     const activeDesc = slugVideo
-      ? slugVideo.description || `${slugVideo.title} · ${slugVideo.categoryLabel} video on Popaholics TV.`
+      ? slugPlainDesc || `${slugVideo.title} · ${slugVideo.categoryLabel} video on Popaholics TV.`
       : siteSettings.metaDescription;
 
     document.title = activeDocTitle;
@@ -483,23 +426,14 @@ export default function App() {
         const res = await fetch(`/api/videos?${params.toString()}`);
         if (!res.ok) throw new Error('Failed to load videos');
         const data = (await res.json()) as VideosApiResponse;
-        const activeCloud = cloudStateRef.current;
-        const effectiveSeed = seedOverride ?? shuffleSeed;
 
         if (!append) {
-          const merged = mergeVideosWithCloud(data.videos, activeCloud, {
-            prependCloud: true,
-            category: effectiveCategory,
-            search: debouncedSearch,
-            seed: effectiveSeed,
-          });
-          setVideos(merged);
-          setTotalItems(Math.max(data.totalItems, merged.length));
+          setVideos(data.videos);
+          setTotalItems(data.totalItems);
         } else {
           setVideos((prev) => {
-            const mergedChunk = mergeVideosWithCloud(data.videos, activeCloud);
             const existingIds = new Set(prev.map((v) => v.id));
-            return [...prev, ...mergedChunk.filter((v) => !existingIds.has(v.id))];
+            return [...prev, ...data.videos.filter((v) => !existingIds.has(v.id))];
           });
           setTotalItems(data.totalItems);
         }
@@ -507,23 +441,7 @@ export default function App() {
         setTotalPages(append && data.videos.length === 0 ? data.page : data.totalPages);
       } catch {
         if (!append) {
-          const activeCloud = cloudStateRef.current;
-          const effectiveSeed = seedOverride ?? shuffleSeed;
-          if (activeCloud.cloudVideos.length > 0) {
-            const effectiveCategory =
-              activeTab === 'for-you' ? 'all' : selectedCategory === 'for-you' ? 'all' : selectedCategory;
-            const fallbackMerged = mergeVideosWithCloud([], activeCloud, {
-              prependCloud: true,
-              category: effectiveCategory,
-              search: debouncedSearch,
-              seed: effectiveSeed,
-            });
-            setVideos(fallbackMerged);
-            setTotalItems(fallbackMerged.length);
-            setTotalPages(1);
-          } else {
-            setFetchError('Connection issue while loading videos.');
-          }
+          setFetchError('Connection issue while loading videos.');
         }
       } finally {
         setLoading(false);
@@ -533,22 +451,6 @@ export default function App() {
     },
     [activeTab, debouncedSearch, selectedCategory, shuffleSeed]
   );
-
-  // Re-merge visible feed whenever cloud state updates (e.g. initial Firestore fetch completes)
-  useEffect(() => {
-    if (routeSlug || activeTab === 'shorts' || activeTab === 'saved') return;
-    const effectiveCategory =
-      activeTab === 'for-you' ? 'all' : selectedCategory === 'for-you' ? 'all' : selectedCategory;
-    setVideos((prev) => {
-      if (prev.length === 0 && cloudState.cloudVideos.length === 0) return prev;
-      return mergeVideosWithCloud(prev, cloudState, {
-        prependCloud: true,
-        category: effectiveCategory,
-        search: debouncedSearch,
-        seed: shuffleSeed,
-      });
-    });
-  }, [activeTab, cloudState, debouncedSearch, routeSlug, selectedCategory, shuffleSeed]);
 
   useEffect(() => {
     if (!routeSlug && (activeTab === 'home' || activeTab === 'for-you')) {
@@ -615,14 +517,9 @@ export default function App() {
       .then((data) => {
         if (cancelled) return;
         lastShortsSeedRef.current = shuffleSeed;
-        setShorts(mergeShortsWithCloud(data.shorts || [], cloudStateRef.current, shuffleSeed));
+        setShorts(data.shorts || []);
       })
-      .catch(() => {
-        const cloudOnly = mergeShortsWithCloud([], cloudStateRef.current, shuffleSeed);
-        if (!cancelled && cloudOnly.length > 0) {
-          setShorts(cloudOnly);
-        }
-      })
+      .catch(() => {})
       .finally(() => {
         if (!cancelled) setShortsLoading(false);
       });
@@ -631,15 +528,6 @@ export default function App() {
       cancelled = true;
     };
   }, [activeTab, shorts.length, shuffleSeed]);
-
-  // Re-merge visible shorts when Firestore cloud state loads
-  useEffect(() => {
-    if (activeTab !== 'shorts') return;
-    setShorts((prev) => {
-      if (prev.length === 0 && !cloudState.cloudVideos.some((v) => v.isShort)) return prev;
-      return mergeShortsWithCloud(prev, cloudState, shuffleSeed);
-    });
-  }, [activeTab, cloudState, shuffleSeed]);
 
   const recordServerView = useCallback(
     async (viewKey: string) => {
@@ -841,19 +729,62 @@ export default function App() {
     totalPages,
   ]);
 
-  const preloadVideoId = useMemo(() => {
-    if (routeSlug || activeTab === 'shorts' || displayedVideos.length === 0) return null;
-    if (!playingVideoId) {
-      const first = displayedVideos[0];
-      return first && detectVideoPlatform(first) === 'youtube' ? first.id : null;
+  // Track viewport card focus while idle so scrolling to lower videos also preloads them immediately
+  useEffect(() => {
+    if (routeSlug || activeTab === 'shorts' || playingVideoId || displayedVideos.length === 0) {
+      return;
     }
-    const idx = displayedVideos.findIndex((v) => v.id === playingVideoId);
-    if (idx >= 0 && idx + 1 < displayedVideos.length) {
-      const next = displayedVideos[idx + 1];
-      return next && detectVideoPlatform(next) === 'youtube' ? next.id : null;
+    let timer: number | null = null;
+    const updateFocus = () => {
+      const targetY = window.innerHeight * 0.42;
+      let bestIdx = 0;
+      let bestDist = Infinity;
+      for (let i = 0; i < displayedVideos.length; i++) {
+        const el = feedCardRefs.current[i];
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        const dist = Math.abs(rect.top + rect.height / 2 - targetY);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIdx = i;
+        }
+      }
+      setIdleFocusIndex((prev) => (prev === bestIdx ? prev : bestIdx));
+    };
+    const onScroll = () => {
+      if (timer !== null) return;
+      timer = window.setTimeout(() => {
+        timer = null;
+        updateFocus();
+      }, 150);
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [activeTab, displayedVideos.length, playingVideoId, routeSlug]);
+
+  // Always preload the next 2 YouTube videos below the active video (or top 2 visible when idle)
+  const preloadVideoIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (routeSlug || activeTab === 'shorts' || displayedVideos.length === 0) return ids;
+
+    let startIdx = Math.max(0, Math.min(idleFocusIndex, displayedVideos.length - 1));
+    if (playingVideoId) {
+      const playingIdx = displayedVideos.findIndex((v) => v.id === playingVideoId);
+      if (playingIdx < 0) return ids;
+      startIdx = playingIdx + 1;
     }
-    return null;
-  }, [activeTab, displayedVideos, playingVideoId, routeSlug]);
+
+    for (let i = startIdx; i < displayedVideos.length && ids.size < 2 && i < startIdx + 5; i++) {
+      const candidate = displayedVideos[i];
+      if (candidate && candidate.id !== playingVideoId && detectVideoPlatform(candidate) === 'youtube') {
+        ids.add(candidate.id);
+      }
+    }
+    return ids;
+  }, [activeTab, displayedVideos, idleFocusIndex, playingVideoId, routeSlug]);
 
   // Proactively fetch next page when playing near end
   useEffect(() => {
@@ -905,24 +836,17 @@ export default function App() {
 
   const handleAdminDeleteVideo = useCallback(
     async (video: VideoItem) => {
-      if (!adminVerified) return;
+      const freshToken =
+        (await auth.currentUser?.getIdToken().catch(() => null)) || adminToken;
+      if (!adminVerified || !freshToken) return;
       try {
-        const freshToken = auth.currentUser ? await auth.currentUser.getIdToken() : adminToken;
-        if (!freshToken) {
-          setAdminToken(null);
-          return;
-        }
-
-        // Persist tombstone in Firestore so deletion survives GitHub pushes and server restarts
-        await markVideoDeletedInCloud(video);
-
         const res = await fetch(`/api/videos/${encodeURIComponent(video.id)}`, {
           method: 'DELETE',
           headers: { Authorization: `Bearer ${freshToken}` },
         });
         if (res.status === 401 || res.status === 403) {
           setAdminToken(null);
-          setAdminNotice({ kind: 'error', text: 'Admin authorization required. Sign in via + Studio.' });
+          setAdminNotice({ kind: 'error', text: 'Admin session expired. Sign in via + Studio.' });
           return;
         }
         if (!res.ok && res.status !== 404) {
@@ -931,37 +855,76 @@ export default function App() {
           return;
         }
 
-        setCloudState((prev) => {
-          const nextDeleted = new Set(prev.deletedIds);
-          nextDeleted.add(video.id);
-          if (video.youtubeId) {
-            nextDeleted.add(video.youtubeId);
-            nextDeleted.add(`yt-${video.youtubeId}`);
-          }
-          const nextCloudIds = new Set(prev.cloudVideoIds);
-          nextCloudIds.delete(video.id);
-          return {
-            cloudVideos: prev.cloudVideos.filter((v) => v.id !== video.id),
-            deletedIds: nextDeleted,
-            cloudVideoIds: nextCloudIds,
-          };
-        });
-
         if (playingVideoId === video.id) {
           setPlayingVideoId(null);
         }
         setVideos((prev) => prev.filter((v) => v.id !== video.id));
         setSlugRelated((prev) => prev.filter((v) => v.id !== video.id));
         setTotalItems((prev) => Math.max(0, prev - 1));
-        setAdminNotice({ kind: 'success', text: `Permanently deleted "${video.title}" (cloud + server).` });
+        setAdminNotice({ kind: 'success', text: `Permanently deleted "${video.title}".` });
         if (routeSlug && slugVideo?.id === video.id) {
           navigateToHome('home');
         }
       } catch {
-        setAdminNotice({ kind: 'error', text: 'Error while deleting video from cloud/server.' });
+        setAdminNotice({ kind: 'error', text: 'Error while deleting video from server.' });
       }
     },
     [adminToken, adminVerified, navigateToHome, playingVideoId, routeSlug, setAdminToken, slugVideo]
+  );
+
+  const handleCommentCountChange = useCallback((videoId: string, nextCount: number) => {
+    const key = normalizeCommentVideoId(videoId);
+    setCommentCounts((prev) => (prev[key] === nextCount ? prev : { ...prev, [key]: nextCount }));
+  }, []);
+
+  const handleAdminSaveDescription = useCallback(
+    async (video: VideoItem, nextDescription: string) => {
+      const freshToken =
+        (await auth.currentUser?.getIdToken().catch(() => null)) || adminToken;
+      if (!adminVerified || !freshToken) {
+        throw new Error('Admin session required to save description.');
+      }
+      const cleanDesc = sanitizeRichDescriptionHtml(
+        nextDescription,
+        MAX_RICH_DESCRIPTION_LENGTH
+      );
+
+      const res = await fetch(`/api/admin/catalog/video/${encodeURIComponent(video.id)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${freshToken}`,
+        },
+        body: JSON.stringify({ description: cleanDesc }),
+      });
+      if (res.status === 401 || res.status === 403) {
+        setAdminToken(null);
+        throw new Error('Admin session expired. Please sign in again via + Studio.');
+      }
+      const data = (await res.json().catch(() => null)) as {
+        video?: VideoItem;
+        error?: string;
+      } | null;
+      if (!res.ok || !data?.video) {
+        throw new Error(data?.error || 'Could not save description on server.');
+      }
+
+      const saved = data.video;
+      setVideos((prev) =>
+        prev.map((v) => (v.id === video.id ? { ...v, description: saved.description } : v))
+      );
+      setSlugVideo((prev) =>
+        prev && prev.id === video.id ? { ...prev, description: saved.description } : prev
+      );
+      setSlugRelated((prev) =>
+        prev.map((v) => (v.id === video.id ? { ...v, description: saved.description } : v))
+      );
+      setAdminNotice({
+        kind: 'success',
+        text: cleanDesc ? 'Video description saved.' : 'Video description cleared.',
+      });
+    },
+    [adminToken, adminVerified, setAdminToken]
   );
 
   const adInterval = Math.max(1, adsState.inFeedInterval || 4);
@@ -1191,10 +1154,14 @@ export default function App() {
                         isLiked={likedIds.includes(slugVideo.id)}
                         isSaved={savedVideos.some((v) => v.id === slugVideo.id)}
                         isAdmin={adminVerified}
+                        adminToken={adminVerified ? adminToken : null}
+                        commentCount={commentCounts[normalizeCommentVideoId(slugVideo.id)]}
                         onPlay={handlePlayVideo}
                         onEnded={handleVideoEnded}
                         onToggleLike={toggleLike}
                         onToggleSave={toggleSave}
+                        onCommentCountChange={handleCommentCountChange}
+                        onAdminSaveDescription={adminVerified ? handleAdminSaveDescription : undefined}
                         onAdminDelete={adminVerified ? handleAdminDeleteVideo : undefined}
                       />
 
@@ -1219,14 +1186,19 @@ export default function App() {
                               video={rel}
                               colorIndex={idx + 1}
                               isPlaying={playingVideoId === rel.id}
+                              shouldPreload={idx === 0 && detectVideoPlatform(rel) === 'youtube'}
                               isLiked={likedIds.includes(rel.id)}
                               isSaved={savedVideos.some((v) => v.id === rel.id)}
                               isAdmin={adminVerified}
+                              adminToken={adminVerified ? adminToken : null}
+                              commentCount={commentCounts[normalizeCommentVideoId(rel.id)]}
                               onPlay={handlePlayVideo}
                               onOpenSlug={(v) => navigateToSlug(v.slug)}
                               onEnded={handleVideoEnded}
                               onToggleLike={toggleLike}
                               onToggleSave={toggleSave}
+                              onCommentCountChange={handleCommentCountChange}
+                              onAdminSaveDescription={adminVerified ? handleAdminSaveDescription : undefined}
                               onAdminDelete={adminVerified ? handleAdminDeleteVideo : undefined}
                             />
                           ))}
@@ -1359,16 +1331,20 @@ export default function App() {
                               video={video}
                               colorIndex={idx}
                               isPlaying={playingVideoId === video.id}
-                              shouldPreload={preloadVideoId === video.id}
+                              shouldPreload={preloadVideoIds.has(video.id)}
                               isLiked={likedIds.includes(video.id)}
                               isSaved={savedVideos.some((v) => v.id === video.id)}
                               isAdmin={adminVerified}
+                              adminToken={adminVerified ? adminToken : null}
+                              commentCount={commentCounts[normalizeCommentVideoId(video.id)]}
                               personalReason={isPersonalizedView ? getPersonalReason(video) : undefined}
                               onPlay={handlePlayVideo}
                               onOpenSlug={(v) => navigateToSlug(v.slug)}
                               onEnded={handleVideoEnded}
                               onToggleLike={toggleLike}
                               onToggleSave={toggleSave}
+                              onCommentCountChange={handleCommentCountChange}
+                              onAdminSaveDescription={adminVerified ? handleAdminSaveDescription : undefined}
                               onAdminDelete={adminVerified ? handleAdminDeleteVideo : undefined}
                               onUnavailable={activeTab === 'saved' ? undefined : handleVideoUnavailable}
                             />
@@ -1494,7 +1470,7 @@ export default function App() {
         </button>
       </nav>
 
-      {/* Google-Authenticated + Studio Dashboard Modal */}
+      {/* + Studio Dashboard Modal */}
       <AdminStudioModal
         open={showStudioModal}
         adminToken={adminToken}
@@ -1507,22 +1483,20 @@ export default function App() {
           void fetchPublicBootstrap();
         }}
         onCatalogUpdated={() => {
-          void refreshCloudState().then(() => {
-            lastShortsSeedRef.current = null;
-            if (shuffleSeed !== 0) {
-              setShuffleSeed(0);
-            } else {
-              void fetchVideos(1, false, 0);
-            }
-            fetch('/api/shorts?seed=0')
-              .then((r) => (r.ok ? r.json() : null))
-              .then((data: ShortsApiResponse | null) => {
-                if (data?.shorts) {
-                  setShorts(mergeShortsWithCloud(data.shorts, cloudStateRef.current, 0));
-                }
-              })
-              .catch(() => {});
-          });
+          lastShortsSeedRef.current = null;
+          if (shuffleSeed !== 0) {
+            setShuffleSeed(0);
+          } else {
+            void fetchVideos(1, false, 0);
+          }
+          fetch('/api/shorts?seed=0')
+            .then((r) => (r.ok ? r.json() : null))
+            .then((data: ShortsApiResponse | null) => {
+              if (data?.shorts) {
+                setShorts(data.shorts);
+              }
+            })
+            .catch(() => {});
         }}
       />
     </div>

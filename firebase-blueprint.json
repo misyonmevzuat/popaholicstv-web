@@ -100,8 +100,8 @@
         },
         "description": {
           "type": "string",
-          "description": "SEO meta description or empty string.",
-          "maxLength": 600
+          "description": "Video description or formatted HTML summary (up to 10,000 visible characters) displayed below the video.",
+          "maxLength": 30000
         },
         "category": {
           "type": "string",
@@ -213,6 +213,49 @@
         }
       },
       "required": ["videoId", "deletedByUid", "deletedAt"]
+    },
+    "VideoComment": {
+      "title": "VideoComment",
+      "description": "Public anonymous or named viewer comment on a video.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique comment document ID matching ^[a-zA-Z0-9_\\-]+$.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "videoId": {
+          "type": "string",
+          "description": "Associated video ID matching ^[a-zA-Z0-9_\\-]+$.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Display name of the commenter or 'Anonymous'.",
+          "minLength": 1,
+          "maxLength": 50
+        },
+        "isAnonymous": {
+          "type": "boolean",
+          "description": "Whether the comment was posted anonymously."
+        },
+        "text": {
+          "type": "string",
+          "description": "Plain-text comment body.",
+          "minLength": 1,
+          "maxLength": 800
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the comment was created."
+        }
+      },
+      "required": ["id", "videoId", "authorName", "isAnonymous", "text", "createdAt"]
     }
   },
   "firestore": {
@@ -227,6 +270,10 @@
     "/deleted_videos/{videoId}": {
       "schema": { "$ref": "#/entities/DeletedVideo" },
       "description": "Publicly readable, admin-writable tombstone registry for deleted videos."
+    },
+    "/video_comments/{commentId}": {
+      "schema": { "$ref": "#/entities/VideoComment" },
+      "description": "Publicly readable and creatable viewer comments (anonymous or named), admin-deletable."
     }
   }
 }
