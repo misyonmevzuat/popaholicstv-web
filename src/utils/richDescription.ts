@@ -1,7 +1,7 @@
 import { isSafeHttpUrl } from './videoPlatform';
 
 export const MAX_VISIBLE_DESCRIPTION_CHARS = 10000;
-export const MAX_RICH_DESCRIPTION_LENGTH = 30000;
+export const MAX_RICH_DESCRIPTION_LENGTH = 60000;
 
 export interface SanitizeRichOptions {
   maxVisibleChars?: number;

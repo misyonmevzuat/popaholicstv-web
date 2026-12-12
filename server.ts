@@ -881,6 +881,7 @@ function loadComments() {
   try {
     if (!fs.existsSync(COMMENTS_FILE)) {
       commentsStore = [];
+      saveComments();
       return;
     }
     const parsed = JSON.parse(fs.readFileSync(COMMENTS_FILE, 'utf8')) as {
@@ -2993,7 +2994,19 @@ function injectRouteSeoHtml(html: string, reqPath: string, origin: string): stri
     const matched = catalogStore.videos.find((v) => v.slug === cleanSlug);
     if (matched) {
       pageTitle = `${matched.title} — Popaholics TV`;
-      metaDesc = (matched.description || `${matched.title} · ${matched.categoryLabel} video on Popaholics TV.`).slice(0, 300);
+      const plainDesc = (matched.description || '')
+        .replace(/<br\s*\/?>/gi, ' ')
+        .replace(/<\/(?:p|h[1-6]|li|div|blockquote)>/gi, ' ')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/&amp;/gi, '&')
+        .replace(/&lt;/gi, '<')
+        .replace(/&gt;/gi, '>')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#39;/gi, "'")
+        .replace(/\s+/g, ' ')
+        .trim();
+      metaDesc = (plainDesc || `${matched.title} · ${matched.categoryLabel} video on Popaholics TV.`).slice(0, 300);
       const embedUrl =
         matched.embedUrl ||
         (matched.youtubeId ? `https://www.youtube.com/embed/${matched.youtubeId}` : matched.sourceUrl);
@@ -3967,7 +3980,7 @@ async function startServer() {
             .replace(/\bon\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
             .replace(/javascript:/gi, '')
             .trim()
-            .slice(0, 30000)
+            .slice(0, 60000)
         : '';
     const tagsRaw = Array.isArray(req.body?.tags)
       ? req.body.tags
@@ -4032,7 +4045,7 @@ async function startServer() {
             .replace(/\bon\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
             .replace(/javascript:/gi, '')
             .trim()
-            .slice(0, 30000)
+            .slice(0, 60000)
         : existing.description;
     const nextCategory: CategoryKey = VALID_CATEGORIES.has(req.body?.category)
       ? (req.body.category as CategoryKey)

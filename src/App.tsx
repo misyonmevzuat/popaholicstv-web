@@ -132,6 +132,7 @@ export default function App() {
     toggleLikeId,
     toggleSave,
     updateSavedVideoViewCount,
+    updateSavedVideoDescription,
     scoreVideo,
     getPersonalReason,
   } = usePersonalization();
@@ -919,12 +920,13 @@ export default function App() {
       setSlugRelated((prev) =>
         prev.map((v) => (v.id === video.id ? { ...v, description: saved.description } : v))
       );
+      updateSavedVideoDescription(video.id, saved.description);
       setAdminNotice({
         kind: 'success',
         text: cleanDesc ? 'Video description saved.' : 'Video description cleared.',
       });
     },
-    [adminToken, adminVerified, setAdminToken]
+    [adminToken, adminVerified, setAdminToken, updateSavedVideoDescription]
   );
 
   const adInterval = Math.max(1, adsState.inFeedInterval || 4);

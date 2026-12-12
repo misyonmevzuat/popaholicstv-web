@@ -145,6 +145,18 @@ export function usePersonalization() {
     });
   }, []);
 
+  const updateSavedVideoDescription = useCallback((videoId: string, description?: string) => {
+    setState((prev) => {
+      if (!prev.savedVideos.some((v) => v.id === videoId)) return prev;
+      return {
+        ...prev,
+        savedVideos: prev.savedVideos.map((v) =>
+          v.id === videoId ? { ...v, description } : v
+        ),
+      };
+    });
+  }, []);
+
   const resetPersonalization = useCallback(() => {
     setState(DEFAULT_STATE);
   }, []);
@@ -190,6 +202,7 @@ export function usePersonalization() {
     toggleLikeId,
     toggleSave,
     updateSavedVideoViewCount,
+    updateSavedVideoDescription,
     resetPersonalization,
     scoreVideo,
     getPersonalReason,
