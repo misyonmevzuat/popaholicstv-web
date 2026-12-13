@@ -201,7 +201,7 @@ export default function App() {
   const [totalItems, setTotalItems] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [waitingLoadMore, setWaitingLoadMore] = useState(false);
+  const [loadMoreError, setLoadMoreError] = useState(false);
   const [shortsLoading, setShortsLoading] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [playingVideoId, setPlayingVideoId] = useState<string | null>(null);
@@ -346,7 +346,7 @@ export default function App() {
   const feedCardRefs = useRef<Array<HTMLDivElement | null>>([]);
   const lastKeyNavRef = useRef<{ index: number; at: number } | null>(null);
   const fetchingMoreRef = useRef(false);
-  const loadMoreTimerRef = useRef<number | null>(null);
+  const feedRequestSeqRef = useRef(0);
   const lastShortsSeedRef = useRef<number | null>(null);
 
   const fetchPublicBootstrap = useCallback(async () => {
@@ -588,34 +588,48 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [searchInput]);
 
-  // Fetch main video feed whenever category/search changes
+  // Fetch main video feed whenever category/search/seed changes
   const fetchVideos = useCallback(
     async (targetPage: number, append: boolean, seedOverride?: number) => {
       if (append) {
         if (fetchingMoreRef.current) return;
         fetchingMoreRef.current = true;
         setLoadingMore(true);
+        setLoadMoreError(false);
       } else {
+        feedRequestSeqRef.current += 1;
+        fetchingMoreRef.current = false;
         setLoading(true);
+        setLoadingMore(false);
+        setLoadMoreError(false);
       }
+      const reqSeq = feedRequestSeqRef.current;
       setFetchError(null);
 
       try {
         const effectiveCategory = selectedCategory;
+        const activeSeed =
+          typeof seedOverride === 'number' && seedOverride > 0
+            ? seedOverride
+            : shuffleSeed > 0
+            ? shuffleSeed
+            : 1;
 
         const params = new URLSearchParams({
           page: String(targetPage),
           per_page: effectiveCategory === 'all' ? '12' : '16',
           category: effectiveCategory,
-          seed: String(seedOverride ?? shuffleSeed),
+          seed: String(activeSeed),
         });
         if (debouncedSearch) {
           params.set('search', debouncedSearch);
         }
 
-        const res = await fetch(`/api/videos?${params.toString()}`);
+        const res = await fetch(`/api/videos?${params.toString()}`, { cache: 'no-store' });
         if (!res.ok) throw new Error('Failed to load videos');
         const data = (await res.json()) as VideosApiResponse;
+
+        if (reqSeq !== feedRequestSeqRef.current) return;
 
         if (!append) {
           setVideos(data.videos);
@@ -630,16 +644,21 @@ export default function App() {
         setPage(data.page);
         setTotalPages(append && data.videos.length === 0 ? data.page : data.totalPages);
       } catch {
+        if (reqSeq !== feedRequestSeqRef.current) return;
         if (!append) {
           setFetchError('Connection issue while loading videos.');
+        } else {
+          setLoadMoreError(true);
         }
       } finally {
-        setLoading(false);
-        setLoadingMore(false);
-        fetchingMoreRef.current = false;
+        if (reqSeq === feedRequestSeqRef.current) {
+          setLoading(false);
+          setLoadingMore(false);
+          fetchingMoreRef.current = false;
+        }
       }
     },
-    [activeTab, debouncedSearch, selectedCategory, shuffleSeed]
+    [debouncedSearch, selectedCategory, shuffleSeed]
   );
 
   useEffect(() => {
@@ -648,49 +667,62 @@ export default function App() {
     }
   }, [activeTab, debouncedSearch, fetchVideos, routeSlug, selectedCategory]);
 
-  // Infinite scroll sentinel: wait 2 seconds at the bottom so the footer is clearly visible before loading more
+  // Infinite scroll: trigger reliably via IntersectionObserver + viewport position fallback
   useEffect(() => {
     if (routeSlug || activeTab !== 'home') return;
-    if (loading || loadingMore || page >= totalPages) return;
+    if (loading || loadingMore || loadMoreError || page >= totalPages) return;
 
     const sentinel = loadMoreSentinelRef.current;
     if (!sentinel) return;
 
-    const clearPendingTimer = () => {
-      if (loadMoreTimerRef.current !== null) {
-        window.clearTimeout(loadMoreTimerRef.current);
-        loadMoreTimerRef.current = null;
+    let rafId: number | null = null;
+    const triggerNextPage = () => {
+      if (fetchingMoreRef.current) return;
+      void fetchVideos(page + 1, true);
+    };
+
+    const checkPosition = () => {
+      rafId = null;
+      if (fetchingMoreRef.current) return;
+      const rect = sentinel.getBoundingClientRect();
+      const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 800;
+      if (rect.top <= viewportHeight + 650) {
+        triggerNextPage();
       }
-      setWaitingLoadMore(false);
+    };
+
+    const scheduleCheck = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(checkPosition);
     };
 
     const observer = new IntersectionObserver(
       (entries) => {
-        const isVisible = Boolean(entries[0]?.isIntersecting);
-        if (isVisible && !fetchingMoreRef.current) {
-          if (loadMoreTimerRef.current === null) {
-            setWaitingLoadMore(true);
-            loadMoreTimerRef.current = window.setTimeout(() => {
-              loadMoreTimerRef.current = null;
-              setWaitingLoadMore(false);
-              if (!fetchingMoreRef.current) {
-                void fetchVideos(page + 1, true);
-              }
-            }, 1000);
-          }
-        } else if (!isVisible) {
-          clearPendingTimer();
+        if (entries.some((entry) => entry.isIntersecting)) {
+          triggerNextPage();
         }
       },
-      { rootMargin: '0px', threshold: 0.1 }
+      { rootMargin: '650px 0px', threshold: 0 }
     );
 
     observer.observe(sentinel);
+    window.addEventListener('scroll', scheduleCheck, { passive: true });
+    document.addEventListener('scroll', scheduleCheck, { passive: true, capture: true });
+    window.addEventListener('resize', scheduleCheck, { passive: true });
+
+    // Also evaluate immediately in case the user is already scrolled near the bottom after a batch append
+    scheduleCheck();
+
     return () => {
       observer.disconnect();
-      clearPendingTimer();
+      window.removeEventListener('scroll', scheduleCheck);
+      document.removeEventListener('scroll', scheduleCheck, true);
+      window.removeEventListener('resize', scheduleCheck);
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
     };
-  }, [activeTab, fetchVideos, loading, loadingMore, page, routeSlug, totalPages]);
+  }, [activeTab, fetchVideos, loadMoreError, loading, loadingMore, page, routeSlug, totalPages]);
 
   // Load Shorts when Shorts tab is active
   useEffect(() => {
@@ -1751,6 +1783,7 @@ export default function App() {
                           onClick={() => {
                             setSearchInput('');
                             setSelectedCategory('all');
+                            setShuffleSeed(Math.floor(Math.random() * 1_000_000_000) + 1);
                             setActiveTab('home');
                           }}
                           className="min-h-[44px] px-5 rounded-xl bg-[#C8641B] dark:bg-[#E07E33] text-white text-sm font-medium"
@@ -1804,7 +1837,7 @@ export default function App() {
                       ))}
 
                       {activeTab !== 'saved' && page < totalPages && (
-                        <div ref={loadMoreSentinelRef} className="py-3" aria-live="polite">
+                        <div ref={loadMoreSentinelRef} className="py-4" aria-live="polite">
                           {loadingMore ? (
                             <div className="rounded-2xl bg-white dark:bg-[#151921] border border-zinc-200 dark:border-zinc-800 overflow-hidden animate-pulse">
                               <div className="aspect-video w-full bg-zinc-200 dark:bg-zinc-800" />
@@ -1813,13 +1846,25 @@ export default function App() {
                                 <div className="h-3.5 w-1/2 rounded bg-zinc-200 dark:bg-zinc-800" />
                               </div>
                             </div>
-                          ) : waitingLoadMore ? (
-                            <div className="flex items-center justify-center gap-3 rounded-xl border border-zinc-200/80 dark:border-zinc-800/80 bg-white/80 dark:bg-[#151921]/80 px-4 py-2.5 text-xs text-zinc-600 dark:text-zinc-300">
-                              <span className="inline-block w-3.5 h-3.5 rounded-full border-2 border-[#E07E33] border-t-transparent animate-spin" aria-hidden="true" />
-                              <span>Loading more videos...</span>
+                          ) : loadMoreError ? (
+                            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#151921] px-4 py-3 text-xs text-zinc-600 dark:text-zinc-300">
+                              <span>Could not load more videos right now.</span>
+                              <button
+                                type="button"
+                                onClick={() => void fetchVideos(page + 1, true)}
+                                className="min-h-[36px] px-4 rounded-lg bg-[#C8641B] dark:bg-[#E07E33] text-white font-semibold"
+                              >
+                                Try Again
+                              </button>
                             </div>
                           ) : (
-                            <div className="h-2" />
+                            <button
+                              type="button"
+                              onClick={() => void fetchVideos(page + 1, true)}
+                              className="w-full min-h-[44px] rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white/80 dark:bg-[#151921]/80 hover:bg-zinc-50 dark:hover:bg-zinc-800/80 text-xs font-medium text-zinc-600 dark:text-zinc-300 transition-colors"
+                            >
+                              Load More Videos
+                            </button>
                           )}
                         </div>
                       )}
@@ -1929,12 +1974,9 @@ export default function App() {
         }}
         onCatalogUpdated={() => {
           lastShortsSeedRef.current = null;
-          if (shuffleSeed !== 0) {
-            setShuffleSeed(0);
-          } else {
-            void fetchVideos(1, false, 0);
-          }
-          fetch('/api/shorts?seed=0')
+          const freshSeed = Math.floor(Math.random() * 1_000_000_000) + 1;
+          setShuffleSeed(freshSeed);
+          fetch(`/api/shorts?seed=${freshSeed}`, { cache: 'no-store' })
             .then((r) => (r.ok ? r.json() : null))
             .then((data: ShortsApiResponse | null) => {
               if (data?.shorts) {

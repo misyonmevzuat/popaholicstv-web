@@ -3324,6 +3324,43 @@ async function fetchYoutubeChannel(
   };
 }
 
+function diversifyShuffledOrder<T extends { category: string; channelHint: string }>(items: T[]): T[] {
+  if (items.length <= 2) return items;
+  const arr = [...items];
+  for (let i = 1; i < arr.length; i++) {
+    const prev = arr[i - 1];
+    const curr = arr[i];
+    const sameCat = curr.category === prev.category;
+    const sameChannel =
+      Boolean(curr.channelHint) &&
+      Boolean(prev.channelHint) &&
+      curr.channelHint.toLowerCase() === prev.channelHint.toLowerCase();
+    if (!sameCat && !sameChannel) continue;
+
+    const maxLookahead = Math.min(arr.length - 1, i + 12);
+    let swapIdx = -1;
+    for (let j = i + 1; j <= maxLookahead; j++) {
+      const cand = arr[j];
+      const candSameCat = cand.category === prev.category;
+      const candSameChannel =
+        Boolean(cand.channelHint) &&
+        Boolean(prev.channelHint) &&
+        cand.channelHint.toLowerCase() === prev.channelHint.toLowerCase();
+      if (!candSameCat && !candSameChannel) {
+        swapIdx = j;
+        break;
+      }
+      if (swapIdx === -1 && !candSameChannel) {
+        swapIdx = j;
+      }
+    }
+    if (swapIdx !== -1) {
+      [arr[i], arr[swapIdx]] = [arr[swapIdx], arr[i]];
+    }
+  }
+  return arr;
+}
+
 function getLiveVideos(page: number, perPage: number, search: string, category: string, seed = 0) {
   let filtered = [...catalogStore.videos];
 
@@ -3345,8 +3382,8 @@ function getLiveVideos(page: number, perPage: number, search: string, category: 
   const pinned = filtered.filter((v) => v.pinned);
   const regular = filtered.filter((v) => !v.pinned);
   const effectiveSeed = seed > 0 ? seed : Math.floor(Math.random() * 1_000_000_000) + 1;
-  const orderedRegular = seededShuffle(regular, effectiveSeed);
-  const ordered = [...pinned, ...orderedRegular];
+  const shuffledRegular = diversifyShuffledOrder(seededShuffle(regular, effectiveSeed));
+  const ordered = [...pinned, ...shuffledRegular];
 
   const start = (page - 1) * perPage;
   const pageVideos = ordered.slice(start, start + perPage);
@@ -3356,6 +3393,7 @@ function getLiveVideos(page: number, perPage: number, search: string, category: 
     page,
     totalPages: Math.max(1, Math.ceil(ordered.length / perPage)),
     totalItems: ordered.length,
+    seed: effectiveSeed,
     source: 'live' as const,
   };
 }
@@ -3365,6 +3403,7 @@ function getLiveShorts(seed = 0) {
   const list = seededShuffle(catalogStore.shorts, effectiveSeed);
   return {
     shorts: list.map(withViewCount),
+    seed: effectiveSeed,
     source: 'live' as const,
   };
 }
@@ -4492,11 +4531,13 @@ async function startServer() {
     const category = typeof req.query.category === 'string' ? req.query.category.trim() : 'all';
     const seed = Math.max(0, Number(req.query.seed || 0) || 0);
 
+    res.setHeader('Cache-Control', 'no-store');
     res.json(getLiveVideos(page, perPage, search, category, seed));
   });
 
   app.get('/api/shorts', (req, res) => {
     const seed = Math.max(0, Number(req.query.seed || 0) || 0);
+    res.setHeader('Cache-Control', 'no-store');
     res.json(getLiveShorts(seed));
   });
 
