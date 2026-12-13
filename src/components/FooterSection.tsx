@@ -4,15 +4,20 @@ import {
   FileText,
   Globe,
   Heart,
+  Info,
   Loader2,
   Mail,
+  Scale,
   Send,
   Shield,
   X,
 } from 'lucide-react';
 import type { SiteSettings } from '../types';
 
-export type LegalModalKind = 'privacy' | 'terms' | 'contact' | null;
+export type LegalModalKind = 'about' | 'privacy' | 'affiliate' | 'terms' | 'contact' | null;
+
+const MANDATORY_FOOTER_DISCLOSURE =
+  'As an Amazon Associate I earn from qualifying purchases. Content on this site is for informational purposes only and is not medical advice.';
 
 interface FooterSectionProps {
   settings: SiteSettings;
@@ -79,6 +84,22 @@ export const FooterSection: React.FC<FooterSectionProps> = ({
     }
   };
 
+  const modalTitle =
+    legalModal === 'about'
+      ? 'About Us'
+      : legalModal === 'privacy'
+      ? 'Privacy Policy'
+      : legalModal === 'affiliate'
+      ? 'Affiliate Disclosure'
+      : legalModal === 'terms'
+      ? 'Terms of Service'
+      : 'Contact Us';
+
+  const footerNotice =
+    settings.footerDisclosure && settings.footerDisclosure.trim().length > 0
+      ? settings.footerDisclosure
+      : MANDATORY_FOOTER_DISCLOSURE;
+
   return (
     <>
       {!hideFooter && (
@@ -90,11 +111,27 @@ export const FooterSection: React.FC<FooterSectionProps> = ({
             >
               <button
                 type="button"
+                onClick={() => handleOpen('about')}
+                className="hover:text-[#C8641B] dark:hover:text-[#EE8B42] transition-colors inline-flex items-center gap-1.5"
+              >
+                <Info className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>About Us</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => handleOpen('privacy')}
                 className="hover:text-[#C8641B] dark:hover:text-[#EE8B42] transition-colors inline-flex items-center gap-1.5"
               >
                 <Shield className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Privacy Policy</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleOpen('affiliate')}
+                className="hover:text-[#C8641B] dark:hover:text-[#EE8B42] transition-colors inline-flex items-center gap-1.5"
+              >
+                <Scale className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Affiliate Disclosure</span>
               </button>
               <button
                 type="button"
@@ -124,11 +161,9 @@ export const FooterSection: React.FC<FooterSectionProps> = ({
               </a>
             </nav>
 
-            {settings.footerDisclosure && (
-              <p className="max-w-2xl text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
-                {settings.footerDisclosure}
-              </p>
-            )}
+            <p className="max-w-3xl text-xs font-medium leading-relaxed text-zinc-600 dark:text-zinc-300">
+              {footerNotice}
+            </p>
 
             <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
               {settings.copyrightText}
@@ -145,13 +180,7 @@ export const FooterSection: React.FC<FooterSectionProps> = ({
           <div
             role="dialog"
             aria-modal="true"
-            aria-label={
-              legalModal === 'privacy'
-                ? 'Privacy Policy'
-                : legalModal === 'terms'
-                ? 'Terms of Service'
-                : 'Contact Us'
-            }
+            aria-label={modalTitle}
             onClick={(e) => e.stopPropagation()}
             className={`w-full ${
               legalModal === 'contact' ? 'max-w-lg' : 'max-w-2xl'
@@ -166,11 +195,7 @@ export const FooterSection: React.FC<FooterSectionProps> = ({
                 )}
                 <div>
                   <h3 className="text-base font-bold text-zinc-900 dark:text-zinc-50">
-                    {legalModal === 'privacy'
-                      ? 'Privacy Policy'
-                      : legalModal === 'terms'
-                      ? 'Terms of Service'
-                      : 'Contact Us'}
+                    {modalTitle}
                   </h3>
                   {legalModal === 'contact' && (
                     <p className="text-xs text-zinc-500 dark:text-zinc-400">
@@ -188,6 +213,83 @@ export const FooterSection: React.FC<FooterSectionProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {legalModal === 'about' && (
+              <div className="text-xs sm:text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300 space-y-4">
+                <p className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                  Popaholics TV · US Dermatological Education &amp; Skincare Media
+                </p>
+                <p>
+                  Popaholics TV is an independent digital skincare publication and curated video community built for readers across the United States who want clear, evidence-based context behind comedone extraction, pore maintenance, acne treatments, and barrier recovery.
+                </p>
+                <section className="space-y-1.5">
+                  <h4 className="text-xs sm:text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    Our Editorial Mission
+                  </h4>
+                  <p>
+                    Alongside satisfying clinical extraction footage, our editorial desk publishes structured Skincare Guides written in plain, trustworthy American English. Every guide explains the biology of the pilosebaceous unit, active ingredient mechanisms, sterile technique boundaries, and when to skip DIY care in favor of a board-certified dermatologist.
+                  </p>
+                </section>
+                <section className="space-y-1.5">
+                  <h4 className="text-xs sm:text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    Creator Credit &amp; Educational Scope
+                  </h4>
+                  <p>
+                    All embedded videos remain the property of their respective creators and medical clinics. Nothing published on Popaholics TV replaces a personal clinical evaluation, diagnosis, or prescription plan from a licensed physician.
+                  </p>
+                </section>
+                <section className="space-y-1.5">
+                  <h4 className="text-xs sm:text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    Reach Our Editorial Team
+                  </h4>
+                  <p>
+                    For clinical feedback, creator attribution updates, or partnership inquiries, email{' '}
+                    <a
+                      href="mailto:info@popaholicstv.com"
+                      className="text-[#C8641B] dark:text-[#EE8B42] hover:underline"
+                    >
+                      info@popaholicstv.com
+                    </a>{' '}
+                    or use our Contact Us form.
+                  </p>
+                </section>
+              </div>
+            )}
+
+            {legalModal === 'affiliate' && (
+              <div className="text-xs sm:text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300 space-y-4">
+                <p className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                  Last Updated: December 12, 2026
+                </p>
+                <div className="rounded-xl border border-[#E07E33]/35 bg-amber-50/60 dark:bg-[#291E16]/50 p-3.5 text-zinc-800 dark:text-zinc-100 font-medium">
+                  As an Amazon Associate I earn from qualifying purchases. Content on this site is for informational purposes only and is not medical advice.
+                </div>
+                <section className="space-y-1.5">
+                  <h4 className="text-xs sm:text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    1. Amazon Services LLC Associates Program
+                  </h4>
+                  <p>
+                    Popaholics TV participates in the Amazon Services LLC Associates Program, an affiliate advertising program designed to provide a means for websites and apps to earn advertising fees by advertising and linking to Amazon.com and affiliated sites.
+                  </p>
+                </section>
+                <section className="space-y-1.5">
+                  <h4 className="text-xs sm:text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    2. How Commissions &amp; Links Work
+                  </h4>
+                  <p>
+                    Throughout our Skincare Guides and Recommended Skincare Tools sections, select product cards and outbound links carry our Amazon Associate tracking tag. If you click an Amazon link and make a qualifying purchase, Popaholics TV may earn a small commission at zero extra cost to you. Product prices and stock availability on Amazon.com change dynamically and are governed solely by Amazon.
+                  </p>
+                </section>
+                <section className="space-y-1.5">
+                  <h4 className="text-xs sm:text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    3. Editorial Independence &amp; Medical Boundary
+                  </h4>
+                  <p>
+                    Our Skincare Guides prioritize ingredient science, non-comedogenic formulation standards, and hygienic extraction safety—not commission rates. Always review full ingredient labels for personal allergies and consult a board-certified dermatologist before introducing active acids, retinoids, or extraction tools into your routine.
+                  </p>
+                </section>
+              </div>
+            )}
 
             {legalModal === 'privacy' && (
               <div className="text-xs sm:text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300 space-y-4">

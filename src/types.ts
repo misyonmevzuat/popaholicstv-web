@@ -1,11 +1,37 @@
 export type VideoCategoryId =
   | 'all'
-  | 'for-you'
   | 'blackheads'
   | 'cysts'
   | 'acne'
   | 'spa'
   | 'pores';
+
+export interface AffiliateProduct {
+  id: string;
+  title: string;
+  description: string;
+  priceHint?: string;
+  imageUrl: string;
+  affiliateUrl: string;
+  ctaLabel?: string;
+}
+
+export interface BlogPostItem {
+  id: string;
+  slug: string;
+  title: string;
+  subtitle?: string;
+  summary: string;
+  contentHtml: string;
+  category: Exclude<VideoCategoryId, 'all'>;
+  categoryLabel: string;
+  coverImageUrl: string;
+  readTimeMinutes: number;
+  publishedAt: string;
+  authorName: string;
+  affiliateProducts?: AffiliateProduct[];
+  pinned?: boolean;
+}
 
 export interface VideoCategory {
   id: VideoCategoryId;

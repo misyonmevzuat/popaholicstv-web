@@ -134,6 +134,108 @@ const SITE_SETTINGS_FILE = path.join(DATA_DIR, 'site-settings.json');
 const YOUTUBE_CONFIG_FILE = path.join(DATA_DIR, 'youtube-config.json');
 const CONTACT_MESSAGES_FILE = path.join(DATA_DIR, 'contact-messages.json');
 const COMMENTS_FILE = path.join(DATA_DIR, 'comments.json');
+const BLOGS_FILE = path.join(DATA_DIR, 'blogs.json');
+
+interface AffiliateProduct {
+  id: string;
+  title: string;
+  description: string;
+  priceHint?: string;
+  imageUrl: string;
+  affiliateUrl: string;
+  ctaLabel?: string;
+}
+
+interface BlogPostItem {
+  id: string;
+  slug: string;
+  title: string;
+  subtitle?: string;
+  summary: string;
+  contentHtml: string;
+  category: CategoryKey;
+  categoryLabel: string;
+  coverImageUrl: string;
+  readTimeMinutes: number;
+  publishedAt: string;
+  authorName: string;
+  affiliateProducts?: AffiliateProduct[];
+  pinned?: boolean;
+}
+
+const STARTER_BLOGS: BlogPostItem[] = [];
+
+let blogsStore: BlogPostItem[] = [];
+
+function loadBlogs() {
+  try {
+    if (!fs.existsSync(BLOGS_FILE)) {
+      blogsStore = [];
+      saveBlogs();
+      return;
+    }
+    const parsed = JSON.parse(fs.readFileSync(BLOGS_FILE, 'utf8')) as { blogs?: unknown[] };
+    if (!Array.isArray(parsed?.blogs)) {
+      blogsStore = [];
+      saveBlogs();
+      return;
+    }
+    const normalized: BlogPostItem[] = [];
+    for (const raw of parsed.blogs) {
+      if (!raw || typeof raw !== 'object') continue;
+      const item = raw as Record<string, unknown>;
+      const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `blog-${Date.now()}`;
+      const title = typeof item.title === 'string' ? item.title.trim().slice(0, 200) : 'Skincare Guide';
+      const slug = slugifyText(typeof item.slug === 'string' && item.slug.trim() ? item.slug.trim() : title, `blog-${id}`);
+      const summary = typeof item.summary === 'string' ? item.summary.trim().slice(0, 500) : '';
+      const contentHtml = typeof item.contentHtml === 'string' ? item.contentHtml.slice(0, 100000) : '';
+      const category = VALID_CATEGORIES.has(item.category as CategoryKey) ? (item.category as CategoryKey) : 'blackheads';
+      const categoryLabel = CATEGORY_LABELS[category] || 'Skincare';
+      const coverImageUrl = sanitizeHttpUrl(item.coverImageUrl) || '/src/assets/images/academic_comedone_anatomy_1797082622912.jpg';
+      const readTimeMinutes = Math.max(1, Number(item.readTimeMinutes) || 5);
+      const publishedAt = typeof item.publishedAt === 'string' && !Number.isNaN(Date.parse(item.publishedAt)) ? item.publishedAt : new Date().toISOString();
+      const authorName = typeof item.authorName === 'string' && item.authorName.trim() ? item.authorName.trim().slice(0, 80) : 'Skincare Expert';
+      const affiliateProducts = Array.isArray(item.affiliateProducts)
+        ? item.affiliateProducts.map((p: any, idx: number) => ({
+            id: typeof p.id === 'string' ? p.id : `prod-${idx}`,
+            title: typeof p.title === 'string' ? p.title.trim().slice(0, 120) : 'Product',
+            description: typeof p.description === 'string' ? p.description.trim().slice(0, 250) : '',
+            priceHint: typeof p.priceHint === 'string' ? p.priceHint.trim().slice(0, 30) : undefined,
+            imageUrl: sanitizeHttpUrl(p.imageUrl),
+            affiliateUrl: sanitizeHttpUrl(p.affiliateUrl),
+            ctaLabel: typeof p.ctaLabel === 'string' ? p.ctaLabel.trim().slice(0, 40) : 'Check Price on Amazon',
+          }))
+        : [];
+
+      normalized.push({
+        id,
+        slug,
+        title,
+        subtitle: typeof item.subtitle === 'string' ? item.subtitle.trim().slice(0, 250) : undefined,
+        summary,
+        contentHtml,
+        category,
+        categoryLabel,
+        coverImageUrl,
+        readTimeMinutes,
+        publishedAt,
+        authorName,
+        affiliateProducts,
+        pinned: Boolean(item.pinned),
+      });
+    }
+    blogsStore = normalized.sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      return b.publishedAt.localeCompare(a.publishedAt);
+    });
+  } catch {
+    blogsStore = [...STARTER_BLOGS];
+  }
+}
+
+function saveBlogs() {
+  writeJsonAtomic(BLOGS_FILE, { blogs: blogsStore });
+}
 
 interface VideoCommentRecord {
   id: string;
@@ -550,7 +652,7 @@ function defaultSiteSettings(): SiteSettings {
     metaDescription:
       'Discover curated skincare, blackhead extraction, cyst removal, and relaxing spa videos.',
     footerDisclosure:
-      'As an Amazon Associate, Popaholics TV earns from qualifying purchases. All embedded videos remain property of their respective creators.',
+      'As an Amazon Associate I earn from qualifying purchases. Content on this site is for informational purposes only and is not medical advice.',
     copyrightText: '© 2026 Popaholics TV. All rights reserved.',
   };
 }
@@ -2984,15 +3086,408 @@ function parseWordPressXmlItems(xmlText: string): Array<{
   return parsed;
 }
 
+const PERMALINK_STOP_WORDS = new Set([
+  'a',
+  'an',
+  'the',
+  'on',
+  'in',
+  'at',
+  'to',
+  'of',
+  'for',
+  'and',
+  'or',
+  'with',
+  'by',
+  'from',
+  'is',
+  'are',
+  'was',
+  'were',
+  'be',
+  'it',
+  'its',
+  'this',
+  'that',
+  'as',
+  'into',
+  'out',
+  'off',
+  'up',
+  'about',
+  'video',
+  'videos',
+  'watch',
+  'full',
+]);
+
+function cleanPermalinkInput(rawInput: string): string {
+  let text = String(rawInput || '').trim();
+  try {
+    text = decodeURIComponent(text);
+  } catch {
+    // keep raw text if malformed URI sequence
+  }
+  text = text.split('#')[0].split('?')[0].trim();
+  let cleaned = text.replace(/^\/+|\/+$/g, '');
+  cleaned = cleaned.replace(/^video\/+/i, '').replace(/^\/+|\/+$/g, '');
+  if (cleaned.includes('/')) {
+    const parts = cleaned.split('/').map((p) => p.trim()).filter(Boolean);
+    cleaned = parts[parts.length - 1] || '';
+  }
+  return cleaned;
+}
+
+function tokenizePermalinkWords(text: string): string[] {
+  return text
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+function editDistanceAtMostOne(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  let j = 0;
+  let edits = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) {
+      i++;
+      j++;
+    } else {
+      edits++;
+      if (edits > 1) return false;
+      if (a.length > b.length) i++;
+      else if (b.length > a.length) j++;
+      else {
+        i++;
+        j++;
+      }
+    }
+  }
+  if (i < a.length || j < b.length) edits++;
+  return edits <= 1;
+}
+
+function tokenMatchStrength(queryToken: string, candidateTokens: string[]): number {
+  let best = 0;
+  for (const cand of candidateTokens) {
+    if (cand === queryToken) return 1.0;
+    const minLen = Math.min(queryToken.length, cand.length);
+    if (minLen >= 4 && (cand.startsWith(queryToken) || queryToken.startsWith(cand))) {
+      best = Math.max(best, 0.85);
+    } else if (minLen >= 5 && editDistanceAtMostOne(queryToken, cand)) {
+      best = Math.max(best, 0.75);
+    }
+  }
+  return best;
+}
+
+interface PermalinkResolution {
+  matchType: 'exact' | 'fuzzy' | 'suggestions';
+  cleanedSlug: string;
+  queryText: string;
+  queryTerms: string[];
+  video: (VideoItem & { viewCount: number }) | null;
+  related: Array<VideoItem & { viewCount: number }>;
+  suggestions: Array<VideoItem & { viewCount: number }>;
+}
+
+function resolveVideoByPermalink(rawInput: string): PermalinkResolution {
+  const stripped = cleanPermalinkInput(rawInput);
+  const cleanSlug = slugifyText(stripped, '');
+  const queryText = stripped.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+  if (!cleanSlug) {
+    return {
+      matchType: 'suggestions',
+      cleanedSlug: '',
+      queryText: '',
+      queryTerms: [],
+      video: null,
+      related: [],
+      suggestions: catalogStore.videos.slice(0, 12).map(withViewCount),
+    };
+  }
+
+  // 1. Exact permalink slug match (or truncated-slug match for legacy >96-char WordPress slugs)
+  const exact =
+    catalogStore.videos.find((v) => v.slug === cleanSlug) ||
+    catalogStore.videos.find((v) => slugifyText(v.slug, '') === cleanSlug) ||
+    (cleanSlug.length >= 25
+      ? catalogStore.videos.find(
+          (v) => v.slug.length >= 25 && (cleanSlug.startsWith(v.slug) || v.slug.startsWith(cleanSlug))
+        )
+      : undefined);
+
+  if (exact) {
+    const related = catalogStore.videos
+      .filter((v) => v.id !== exact.id && v.category === exact.category)
+      .slice(0, 6)
+      .map(withViewCount);
+    return {
+      matchType: 'exact',
+      cleanedSlug: cleanSlug,
+      queryText,
+      queryTerms: [],
+      video: withViewCount(exact),
+      related,
+      suggestions: [],
+    };
+  }
+
+  // 2. Word-similarity fuzzy matching against all video titles
+  const allQueryTokens = tokenizePermalinkWords(queryText);
+  const filteredMeaningful = allQueryTokens.filter(
+    (t) => !PERMALINK_STOP_WORDS.has(t) && t.length >= 2
+  );
+  const queryTerms = filteredMeaningful.length > 0 ? filteredMeaningful : allQueryTokens;
+
+  if (queryTerms.length === 0 || catalogStore.videos.length === 0) {
+    return {
+      matchType: 'suggestions',
+      cleanedSlug: cleanSlug,
+      queryText,
+      queryTerms: [],
+      video: null,
+      related: [],
+      suggestions: catalogStore.videos.slice(0, 12).map(withViewCount),
+    };
+  }
+
+  // Build document frequency across titles for IDF rarity weighting
+  const totalDocs = catalogStore.videos.length;
+  const docFreq = new Map<string, number>();
+  const videoTitleTokens = new Map<string, string[]>();
+  for (const v of catalogStore.videos) {
+    const tokens = tokenizePermalinkWords(v.title);
+    videoTitleTokens.set(v.id, tokens);
+    const unique = new Set(tokens);
+    for (const tok of unique) {
+      docFreq.set(tok, (docFreq.get(tok) || 0) + 1);
+    }
+  }
+
+  const queryWeights = queryTerms.map((qt) => {
+    const df = docFreq.get(qt) || 0;
+    return 1 + Math.log((totalDocs + 1) / (1 + df));
+  });
+  const totalQueryWeight = queryWeights.reduce((acc, w) => acc + w, 0) || 1;
+
+  const scored: Array<{
+    video: VideoItem;
+    score: number;
+    weightedRecall: number;
+    titleDice: number;
+    distinctTitleMatches: number;
+  }> = [];
+
+  for (const v of catalogStore.videos) {
+    const rawTitleTokens = videoTitleTokens.get(v.id) || [];
+    const meaningfulTitleTokens = Array.from(
+      new Set(rawTitleTokens.filter((t) => !PERMALINK_STOP_WORDS.has(t) && t.length >= 2))
+    );
+    const titleCompareTokens =
+      meaningfulTitleTokens.length > 0 ? meaningfulTitleTokens : rawTitleTokens;
+    const secondaryTokens = tokenizePermalinkWords(`${v.tags.join(' ')} ${v.categoryLabel}`);
+
+    let matchedWeight = 0;
+    let distinctTitleMatches = 0;
+    let anyMatchCount = 0;
+
+    for (let i = 0; i < queryTerms.length; i++) {
+      const qt = queryTerms[i];
+      const weight = queryWeights[i];
+      const titleStrength = tokenMatchStrength(qt, rawTitleTokens);
+      if (titleStrength > 0) {
+        matchedWeight += weight * titleStrength;
+        anyMatchCount++;
+        if (titleStrength >= 0.75) {
+          distinctTitleMatches++;
+        }
+      } else if (secondaryTokens.length > 0) {
+        const secStrength = tokenMatchStrength(qt, secondaryTokens);
+        if (secStrength > 0) {
+          matchedWeight += weight * secStrength * 0.45;
+          anyMatchCount++;
+        }
+      }
+    }
+
+    if (anyMatchCount === 0) continue;
+
+    // Consecutive bigram bonus inside the raw title
+    let bigramHits = 0;
+    const totalBigrams = Math.max(0, queryTerms.length - 1);
+    if (totalBigrams > 0 && rawTitleTokens.length >= 2) {
+      for (let i = 0; i < totalBigrams; i++) {
+        const a = queryTerms[i];
+        const b = queryTerms[i + 1];
+        for (let j = 0; j < rawTitleTokens.length - 1; j++) {
+          if (
+            tokenMatchStrength(a, [rawTitleTokens[j]]) >= 0.75 &&
+            tokenMatchStrength(b, [rawTitleTokens[j + 1]]) >= 0.75
+          ) {
+            bigramHits++;
+            break;
+          }
+        }
+      }
+    }
+
+    const weightedRecall = matchedWeight / totalQueryWeight;
+    const titleDice =
+      (2 * distinctTitleMatches) /
+      Math.max(1, queryTerms.length + titleCompareTokens.length);
+    const bigramRatio = totalBigrams > 0 ? bigramHits / totalBigrams : 0;
+    const vc = viewCounts.get(v.youtubeId || v.id) ?? 0;
+    const popTieBreaker = Math.min(0.015, Math.log10(1 + vc) * 0.003);
+
+    const score =
+      weightedRecall * 0.65 + titleDice * 0.25 + bigramRatio * 0.1 + popTieBreaker;
+
+    scored.push({
+      video: v,
+      score,
+      weightedRecall,
+      titleDice,
+      distinctTitleMatches,
+    });
+  }
+
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return b.distinctTitleMatches - a.distinctTitleMatches;
+  });
+
+  const top = scored[0];
+  const isConfidentFuzzy = Boolean(
+    top &&
+      (queryTerms.length === 1
+        ? top.distinctTitleMatches >= 1 && top.titleDice >= 0.4
+        : queryTerms.length === 2
+        ? top.distinctTitleMatches >= 2 ||
+          (top.distinctTitleMatches === 1 &&
+            top.weightedRecall >= 0.55 &&
+            top.titleDice >= 0.4)
+        : (top.distinctTitleMatches >= 2 && top.weightedRecall >= 0.42) ||
+          (top.distinctTitleMatches >= 3 && top.weightedRecall >= 0.34) ||
+          (top.titleDice >= 0.5 && top.distinctTitleMatches >= 2))
+  );
+
+  if (isConfidentFuzzy && top) {
+    const matchedVideo = withViewCount(top.video);
+    const usedIds = new Set<string>([matchedVideo.id]);
+    const relatedList: Array<VideoItem & { viewCount: number }> = [];
+
+    for (const item of scored.slice(1, 5)) {
+      if (!usedIds.has(item.video.id)) {
+        usedIds.add(item.video.id);
+        relatedList.push(withViewCount(item.video));
+      }
+    }
+    for (const v of catalogStore.videos) {
+      if (relatedList.length >= 6) break;
+      if (!usedIds.has(v.id) && v.category === matchedVideo.category) {
+        usedIds.add(v.id);
+        relatedList.push(withViewCount(v));
+      }
+    }
+
+    return {
+      matchType: 'fuzzy',
+      cleanedSlug: cleanSlug,
+      queryText,
+      queryTerms,
+      video: matchedVideo,
+      related: relatedList.slice(0, 6),
+      suggestions: [],
+    };
+  }
+
+  // 3. No confident match found — return top keyword-similar videos (and popular fallback if needed)
+  const usedIds = new Set<string>();
+  const suggestions: Array<VideoItem & { viewCount: number }> = [];
+  for (const item of scored.slice(0, 12)) {
+    if (!usedIds.has(item.video.id)) {
+      usedIds.add(item.video.id);
+      suggestions.push(withViewCount(item.video));
+    }
+  }
+  if (suggestions.length < 8) {
+    const popularPool = [...catalogStore.videos].sort((a, b) => {
+      const va = viewCounts.get(a.youtubeId || a.id) ?? 0;
+      const vb = viewCounts.get(b.youtubeId || b.id) ?? 0;
+      return vb - va;
+    });
+    for (const v of popularPool) {
+      if (suggestions.length >= 12) break;
+      if (!usedIds.has(v.id)) {
+        usedIds.add(v.id);
+        suggestions.push(withViewCount(v));
+      }
+    }
+  }
+
+  return {
+    matchType: 'suggestions',
+    cleanedSlug: cleanSlug,
+    queryText,
+    queryTerms,
+    video: null,
+    related: [],
+    suggestions,
+  };
+}
+
 function injectRouteSeoHtml(html: string, reqPath: string, origin: string): string {
   const cleanSlug = reqPath.replace(/^\/+|\/+$/g, '');
   let pageTitle = siteSettings.siteTitle;
   let metaDesc = siteSettings.metaDescription;
   let jsonLdScript = '';
 
-  if (cleanSlug && !cleanSlug.includes('/')) {
-    const matched = catalogStore.videos.find((v) => v.slug === cleanSlug);
-    if (matched) {
+  if (cleanSlug && cleanSlug.startsWith('guides/')) {
+    const blogSlug = cleanSlug.slice('guides/'.length).replace(/\/+$/g, '');
+    const matchedBlog = blogsStore.find((b) => b.slug === blogSlug);
+    if (matchedBlog) {
+      pageTitle = `${matchedBlog.title} — Skincare Guides | Popaholics TV`;
+      metaDesc = (matchedBlog.summary || matchedBlog.subtitle || siteSettings.metaDescription).slice(0, 300);
+      const articleSchema = {
+        '@context': 'https://schema.org',
+        '@type': 'Article',
+        headline: matchedBlog.title,
+        description: metaDesc,
+        image: matchedBlog.coverImageUrl.startsWith('http')
+          ? [matchedBlog.coverImageUrl]
+          : [`${origin}${matchedBlog.coverImageUrl}`],
+        datePublished: matchedBlog.publishedAt,
+        author: {
+          '@type': 'Person',
+          name: matchedBlog.authorName,
+        },
+        publisher: {
+          '@type': 'Organization',
+          name: 'Popaholics TV',
+        },
+        mainEntityOfPage: `${origin}/guides/${matchedBlog.slug}/`,
+      };
+      const safeJson = JSON.stringify(articleSchema).replace(/</g, '\\u003c');
+      jsonLdScript = `<script id="article-jsonld" type="application/ld+json">${safeJson}</script>`;
+    }
+  } else if (cleanSlug === 'guides') {
+    pageTitle = 'Skincare Guides & Clinical Pore Care Library — Popaholics TV';
+    metaDesc =
+      'Explore 50+ evidence-based dermatology guides covering safe blackhead extraction, pore science, cysts, acne treatments, and calming spa recovery.';
+  } else if (cleanSlug && cleanSlug !== 'sitemap.xml') {
+    const resolved = resolveVideoByPermalink(reqPath);
+    if (resolved.video) {
+      const matched = resolved.video;
       pageTitle = `${matched.title} — Popaholics TV`;
       const plainDesc = (matched.description || '')
         .replace(/<br\s*\/?>/gi, ' ')
@@ -3022,6 +3517,9 @@ function injectRouteSeoHtml(html: string, reqPath: string, origin: string): stri
       };
       const safeJson = JSON.stringify(videoSchema).replace(/</g, '\\u003c');
       jsonLdScript = `<script id="video-jsonld" type="application/ld+json">${safeJson}</script>`;
+    } else if (resolved.queryText) {
+      pageTitle = `Related Videos for "${resolved.queryText}" — Popaholics TV`;
+      metaDesc = `Browse skincare and extraction videos related to ${resolved.queryText} on Popaholics TV.`;
     }
   }
 
@@ -3050,6 +3548,7 @@ async function startServer() {
   loadViewCounts();
   loadCatalog();
   loadComments();
+  loadBlogs();
   loadAdsConfig();
   loadSiteSettings();
   loadYoutubeApiKey();
@@ -3155,25 +3654,10 @@ async function startServer() {
     res.json({ ok: true, id: entry.id });
   });
 
-  app.get('/api/video-by-slug/:slug', (req, res) => {
-    const slug = slugifyText(String(req.params.slug || ''), '');
-    if (!slug) {
-      res.status(404).json({ error: 'Video not found' });
-      return;
-    }
-    const found = catalogStore.videos.find((v) => v.slug === slug);
-    if (!found) {
-      res.status(404).json({ error: 'Video not found' });
-      return;
-    }
-    const related = catalogStore.videos
-      .filter((v) => v.id !== found.id && v.category === found.category)
-      .slice(0, 6)
-      .map(withViewCount);
-    res.json({
-      video: withViewCount(found),
-      related,
-    });
+  app.get('/api/video-by-slug/*', (req, res) => {
+    const rawParam = String((req.params as Record<string, string>)[0] || '');
+    const resolved = resolveVideoByPermalink(rawParam);
+    res.json(resolved);
   });
 
   app.post('/api/ads/:adId/view', (req, res) => {
@@ -3240,6 +3724,11 @@ async function startServer() {
     const today = new Date().toISOString().slice(0, 10);
     const urls = [
       `  <url>\n    <loc>${escapeXml(`${origin}/`)}</loc>\n    <changefreq>daily</changefreq>\n    <priority>1.0</priority>\n  </url>`,
+      `  <url>\n    <loc>${escapeXml(`${origin}/guides/`)}</loc>\n    <changefreq>daily</changefreq>\n    <priority>0.9</priority>\n  </url>`,
+      ...blogsStore.map((b) => {
+        const lastmod = b.publishedAt ? b.publishedAt.slice(0, 10) : today;
+        return `  <url>\n    <loc>${escapeXml(`${origin}/guides/${b.slug}/`)}</loc>\n    <lastmod>${escapeXml(lastmod)}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.85</priority>\n  </url>`;
+      }),
       ...uniqueVideos.map((v) => {
         const lastmod = v.publishedAt ? v.publishedAt.slice(0, 10) : today;
         return `  <url>\n    <loc>${escapeXml(`${origin}/${v.slug}/`)}</loc>\n    <lastmod>${escapeXml(lastmod)}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>`;
@@ -3345,6 +3834,150 @@ async function startServer() {
     }
     saveComments();
     res.json({ ok: true, deletedId: commentId });
+  });
+
+  // --- Skincare Guides / Blog API ---
+  app.get('/api/blogs', (_req, res) => {
+    res.json({ blogs: blogsStore });
+  });
+
+  app.get('/api/blogs/:slug', (req, res) => {
+    const slug = String(req.params.slug || '').trim().toLowerCase();
+    const blog = blogsStore.find((b) => b.slug === slug);
+    if (!blog) {
+      res.status(404).json({ error: 'Blog post not found' });
+      return;
+    }
+    const related = blogsStore
+      .filter((b) => b.id !== blog.id)
+      .slice(0, 3);
+    res.json({ blog, related });
+  });
+
+  app.get('/api/admin/blogs', requireAdmin, (_req, res) => {
+    res.json({ blogs: blogsStore });
+  });
+
+  app.post('/api/admin/blogs', requireAdmin, (req, res) => {
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 200) : '';
+    if (!title) {
+      res.status(400).json({ error: 'Blog title is required' });
+      return;
+    }
+    const id = `blog-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+    const usedSlugs = new Set(blogsStore.map((b) => b.slug));
+    const customSlug = typeof req.body?.slug === 'string' ? req.body.slug.trim() : '';
+    const slug = makeUniqueSlug(customSlug || title, usedSlugs, id);
+    const summary = typeof req.body?.summary === 'string' ? req.body.summary.trim().slice(0, 500) : '';
+    const contentHtml = typeof req.body?.contentHtml === 'string' ? req.body.contentHtml.slice(0, 100000) : '';
+    const category = VALID_CATEGORIES.has(req.body?.category) ? (req.body.category as CategoryKey) : 'blackheads';
+    const categoryLabel = CATEGORY_LABELS[category] || 'Skincare';
+    const coverImageUrl = sanitizeHttpUrl(req.body?.coverImageUrl) || '/src/assets/images/academic_comedone_anatomy_1797082622912.jpg';
+    const readTimeMinutes = Math.max(1, Number(req.body?.readTimeMinutes) || 5);
+    const authorName = typeof req.body?.authorName === 'string' && req.body.authorName.trim() ? req.body.authorName.trim().slice(0, 80) : 'Skincare Expert';
+    const affiliateProducts = Array.isArray(req.body?.affiliateProducts)
+      ? req.body.affiliateProducts.map((p: any, idx: number) => ({
+          id: typeof p.id === 'string' ? p.id : `prod-${Date.now()}-${idx}`,
+          title: typeof p.title === 'string' ? p.title.trim().slice(0, 120) : 'Product',
+          description: typeof p.description === 'string' ? p.description.trim().slice(0, 250) : '',
+          priceHint: typeof p.priceHint === 'string' ? p.priceHint.trim().slice(0, 30) : undefined,
+          imageUrl: sanitizeHttpUrl(p.imageUrl),
+          affiliateUrl: sanitizeHttpUrl(p.affiliateUrl),
+          ctaLabel: typeof p.ctaLabel === 'string' ? p.ctaLabel.trim().slice(0, 40) : 'Check Price on Amazon',
+        }))
+      : [];
+
+    const newBlog: BlogPostItem = {
+      id,
+      slug,
+      title,
+      subtitle: typeof req.body?.subtitle === 'string' ? req.body.subtitle.trim().slice(0, 250) : undefined,
+      summary,
+      contentHtml,
+      category,
+      categoryLabel,
+      coverImageUrl,
+      readTimeMinutes,
+      publishedAt: new Date().toISOString(),
+      authorName,
+      affiliateProducts,
+      pinned: Boolean(req.body?.pinned),
+    };
+
+    blogsStore = [newBlog, ...blogsStore].sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      return b.publishedAt.localeCompare(a.publishedAt);
+    });
+    saveBlogs();
+    res.status(201).json({ blog: newBlog });
+  });
+
+  app.put('/api/admin/blogs/:id', requireAdmin, (req, res) => {
+    const targetId = String(req.params.id || '').trim();
+    const idx = blogsStore.findIndex((b) => b.id === targetId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Blog post not found' });
+      return;
+    }
+    const existing = blogsStore[idx];
+    const title = typeof req.body?.title === 'string' && req.body.title.trim() ? req.body.title.trim().slice(0, 200) : existing.title;
+    const usedSlugs = new Set(blogsStore.filter((b) => b.id !== targetId).map((b) => b.slug));
+    const customSlug = typeof req.body?.slug === 'string' ? req.body.slug.trim() : '';
+    const slug = makeUniqueSlug(customSlug || title, usedSlugs, existing.id);
+    const summary = typeof req.body?.summary === 'string' ? req.body.summary.trim().slice(0, 500) : existing.summary;
+    const contentHtml = typeof req.body?.contentHtml === 'string' ? req.body.contentHtml.slice(0, 100000) : existing.contentHtml;
+    const category = VALID_CATEGORIES.has(req.body?.category) ? (req.body.category as CategoryKey) : existing.category;
+    const categoryLabel = CATEGORY_LABELS[category] || existing.categoryLabel;
+    const coverImageUrl = typeof req.body?.coverImageUrl === 'string' ? (sanitizeHttpUrl(req.body.coverImageUrl) || existing.coverImageUrl) : existing.coverImageUrl;
+    const readTimeMinutes = Math.max(1, Number(req.body?.readTimeMinutes) || existing.readTimeMinutes);
+    const authorName = typeof req.body?.authorName === 'string' && req.body.authorName.trim() ? req.body.authorName.trim().slice(0, 80) : existing.authorName;
+    const affiliateProducts = Array.isArray(req.body?.affiliateProducts)
+      ? req.body.affiliateProducts.map((p: any, idx: number) => ({
+          id: typeof p.id === 'string' ? p.id : `prod-${Date.now()}-${idx}`,
+          title: typeof p.title === 'string' ? p.title.trim().slice(0, 120) : 'Product',
+          description: typeof p.description === 'string' ? p.description.trim().slice(0, 250) : '',
+          priceHint: typeof p.priceHint === 'string' ? p.priceHint.trim().slice(0, 30) : undefined,
+          imageUrl: sanitizeHttpUrl(p.imageUrl),
+          affiliateUrl: sanitizeHttpUrl(p.affiliateUrl),
+          ctaLabel: typeof p.ctaLabel === 'string' ? p.ctaLabel.trim().slice(0, 40) : 'Check Price on Amazon',
+        }))
+      : existing.affiliateProducts;
+
+    const updated: BlogPostItem = {
+      ...existing,
+      slug,
+      title,
+      subtitle: typeof req.body?.subtitle === 'string' ? req.body.subtitle.trim().slice(0, 250) : existing.subtitle,
+      summary,
+      contentHtml,
+      category,
+      categoryLabel,
+      coverImageUrl,
+      readTimeMinutes,
+      authorName,
+      affiliateProducts,
+      pinned: typeof req.body?.pinned === 'boolean' ? req.body.pinned : Boolean(existing.pinned),
+    };
+
+    blogsStore[idx] = updated;
+    blogsStore.sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      return b.publishedAt.localeCompare(a.publishedAt);
+    });
+    saveBlogs();
+    res.json({ blog: updated });
+  });
+
+  app.delete('/api/admin/blogs/:id', requireAdmin, (req, res) => {
+    const targetId = String(req.params.id || '').trim();
+    const before = blogsStore.length;
+    blogsStore = blogsStore.filter((b) => b.id !== targetId);
+    if (blogsStore.length === before) {
+      res.status(404).json({ error: 'Blog post not found' });
+      return;
+    }
+    saveBlogs();
+    res.json({ ok: true, deletedId: targetId });
   });
 
   app.get('/api/notifications/latest', (_req, res) => {

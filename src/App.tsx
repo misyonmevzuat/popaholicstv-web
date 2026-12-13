@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   Bookmark,
+  BookOpen,
   Film,
   Heart,
   Home,
@@ -20,6 +21,8 @@ import { preloadYouTubeIframeApi } from './components/InlineYouTubePlayer';
 import { ShortsFeed } from './components/ShortsFeed';
 import { SidebarAdBox } from './components/SidebarAdBox';
 import { VideoCard } from './components/VideoCard';
+import { SkincareGuidesView } from './components/SkincareGuidesView';
+import { fetchBlogs } from './services/blogsApi';
 import {
   auth,
   consumeGoogleRedirectPendingFlag,
@@ -43,6 +46,7 @@ import { detectVideoPlatform } from './utils/videoPlatform';
 import type {
   AdminAuthStatus,
   AdsConfig,
+  BlogPostItem,
   PublicBootstrapResponse,
   ShortItem,
   ShortsApiResponse,
@@ -52,7 +56,7 @@ import type {
   VideosApiResponse,
 } from './types';
 
-type AppTab = 'home' | 'for-you' | 'shorts' | 'saved';
+type AppTab = 'home' | 'skincare-guides' | 'shorts' | 'saved';
 
 const DEFAULT_SIDEBAR_ADS: AdsConfig['sidebar'] = {
   left1: {
@@ -110,15 +114,59 @@ const DEFAULT_SITE_SETTINGS: SiteSettings = {
   metaDescription:
     'Discover curated skincare, blackhead extraction, cyst removal, and relaxing spa videos.',
   footerDisclosure:
-    'As an Amazon Associate, Popaholics TV earns from qualifying purchases. All embedded videos remain property of their respective creators.',
+    'As an Amazon Associate I earn from qualifying purchases. Content on this site is for informational purposes only and is not medical advice.',
   copyrightText: '© 2026 Popaholics TV. All rights reserved.',
 };
 
-function readSlugFromLocation(): string | null {
-  if (typeof window === 'undefined') return null;
-  const cleaned = window.location.pathname.replace(/^\/+|\/+$/g, '');
-  if (!cleaned || cleaned.includes('/') || cleaned === 'sitemap.xml') return null;
-  return cleaned;
+const RESERVED_ROUTE_PREFIXES = new Set([
+  'api',
+  'assets',
+  'src',
+  'node_modules',
+  '@vite',
+  '@fs',
+  'sitemap.xml',
+]);
+
+function readRouteFromLocation(): {
+  tab: AppTab;
+  routeSlug: string | null;
+  blogSlug: string | null;
+} {
+  if (typeof window === 'undefined') {
+    return { tab: 'home', routeSlug: null, blogSlug: null };
+  }
+  let cleaned = window.location.pathname.replace(/^\/+|\/+$/g, '');
+  if (!cleaned || cleaned === 'sitemap.xml') {
+    return { tab: 'home', routeSlug: null, blogSlug: null };
+  }
+  const firstSegment = cleaned.split('/')[0]?.toLowerCase() || '';
+  if (RESERVED_ROUTE_PREFIXES.has(firstSegment)) {
+    return { tab: 'home', routeSlug: null, blogSlug: null };
+  }
+  if (cleaned === 'guides') {
+    return { tab: 'skincare-guides', routeSlug: null, blogSlug: null };
+  }
+  if (cleaned.startsWith('guides/')) {
+    const rest = cleaned.slice('guides/'.length).replace(/\/+$/g, '');
+    if (rest && !rest.includes('/')) {
+      return { tab: 'skincare-guides', routeSlug: null, blogSlug: rest };
+    }
+    return { tab: 'skincare-guides', routeSlug: null, blogSlug: null };
+  }
+  // Strip legacy WordPress /video/ prefix and trailing slashes
+  cleaned = cleaned.replace(/^video\/+/i, '').replace(/^\/+|\/+$/g, '');
+  if (cleaned.includes('/')) {
+    const parts = cleaned
+      .split('/')
+      .map((p) => p.trim())
+      .filter(Boolean);
+    cleaned = parts[parts.length - 1] || '';
+  }
+  if (!cleaned) {
+    return { tab: 'home', routeSlug: null, blogSlug: null };
+  }
+  return { tab: 'home', routeSlug: cleaned, blogSlug: null };
 }
 
 export default function App() {
@@ -137,7 +185,8 @@ export default function App() {
     getPersonalReason,
   } = usePersonalization();
 
-  const [activeTab, setActiveTab] = useState<AppTab>('home');
+  const initialRoute = useMemo(() => readRouteFromLocation(), []);
+  const [activeTab, setActiveTab] = useState<AppTab>(initialRoute.tab);
   const [selectedCategory, setSelectedCategory] = useState<VideoCategoryId>('all');
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -154,12 +203,34 @@ export default function App() {
   const [playingVideoId, setPlayingVideoId] = useState<string | null>(null);
   const [shuffleSeed, setShuffleSeed] = useState<number>(() => Math.floor(Math.random() * 1_000_000_000) + 1);
 
+  const [blogs, setBlogs] = useState<BlogPostItem[]>([]);
+  const [blogsLoading, setBlogsLoading] = useState(false);
+  const [blogSlug, setBlogSlug] = useState<string | null>(initialRoute.blogSlug);
+
+  const loadBlogsFeed = useCallback(async () => {
+    setBlogsLoading(true);
+    try {
+      const data = await fetchBlogs();
+      setBlogs(data);
+    } catch {
+      setBlogs([]);
+    } finally {
+      setBlogsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadBlogsFeed();
+  }, [loadBlogsFeed]);
+
   // Single-video /{slug}/ state
-  const [routeSlug, setRouteSlug] = useState<string | null>(() => readSlugFromLocation());
+  const [routeSlug, setRouteSlug] = useState<string | null>(initialRoute.routeSlug);
   const [slugVideo, setSlugVideo] = useState<VideoItem | null>(null);
   const [slugRelated, setSlugRelated] = useState<VideoItem[]>([]);
+  const [slugSuggestions, setSlugSuggestions] = useState<VideoItem[]>([]);
+  const [slugMatchType, setSlugMatchType] = useState<'exact' | 'fuzzy' | 'suggestions' | null>(null);
+  const [slugQueryText, setSlugQueryText] = useState('');
   const [slugLoading, setSlugLoading] = useState(false);
-  const [slugNotFound, setSlugNotFound] = useState(false);
 
   // Ads & Site SEO Settings state
   const [adsState, setAdsState] = useState<PublicBootstrapResponse['ads']>({
@@ -294,44 +365,83 @@ export default function App() {
       .catch(() => {});
   }, [fetchPublicBootstrap]);
 
-  // Listen for browser back/forward navigation between / and /{slug}/
+  // Listen for browser back/forward navigation between /, /guides/, /guides/{slug}/, and /{slug}/
   useEffect(() => {
     const onPopState = () => {
-      setRouteSlug(readSlugFromLocation());
+      const next = readRouteFromLocation();
+      setRouteSlug(next.routeSlug);
+      setBlogSlug(next.blogSlug);
+      if (next.routeSlug) {
+        setActiveTab('home');
+      } else if (next.tab === 'skincare-guides') {
+        setActiveTab('skincare-guides');
+      } else {
+        setActiveTab((prev) => (prev === 'skincare-guides' ? 'home' : prev));
+      }
       setPlayingVideoId(null);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  // Load single video when on /{slug}/ route
+  // Load single video (exact, fuzzy word-similarity match, or closest keyword suggestions) when on /{slug}/ route
   useEffect(() => {
     if (!routeSlug) {
       setSlugVideo(null);
       setSlugRelated([]);
-      setSlugNotFound(false);
+      setSlugSuggestions([]);
+      setSlugMatchType(null);
+      setSlugQueryText('');
       return;
     }
 
     let cancelled = false;
     setSlugLoading(true);
-    setSlugNotFound(false);
+    setSlugMatchType(null);
 
     fetch(`/api/video-by-slug/${encodeURIComponent(routeSlug)}`)
       .then((res) => {
-        if (!res.ok) throw new Error('Not found');
-        return res.json() as Promise<{ video: VideoItem; related: VideoItem[] }>;
+        if (!res.ok) throw new Error('Failed to resolve permalink');
+        return res.json() as Promise<{
+          matchType?: 'exact' | 'fuzzy' | 'suggestions';
+          cleanedSlug?: string;
+          queryText?: string;
+          video?: VideoItem | null;
+          related?: VideoItem[];
+          suggestions?: VideoItem[];
+        }>;
       })
       .then((data) => {
         if (cancelled) return;
-        setSlugVideo(data.video);
-        setSlugRelated(data.related || []);
-        setPlayingVideoId(data.video.id);
+        const nextQuery = data.queryText || routeSlug.replace(/[-_]+/g, ' ');
+        setSlugQueryText(nextQuery);
+        if (data.video) {
+          setSlugVideo(data.video);
+          setSlugRelated(data.related || []);
+          setSlugSuggestions([]);
+          setSlugMatchType(data.matchType || 'exact');
+          setPlayingVideoId(data.video.id);
+          if (typeof window !== 'undefined' && data.video.slug) {
+            const canonicalPath = `/${data.video.slug}/`;
+            if (window.location.pathname !== canonicalPath) {
+              window.history.replaceState({}, '', canonicalPath);
+            }
+          }
+        } else {
+          setSlugVideo(null);
+          setSlugRelated([]);
+          setSlugSuggestions(data.suggestions || []);
+          setSlugMatchType('suggestions');
+          setPlayingVideoId(null);
+        }
       })
       .catch(() => {
         if (cancelled) return;
         setSlugVideo(null);
-        setSlugNotFound(true);
+        setSlugRelated([]);
+        setSlugSuggestions([]);
+        setSlugMatchType('suggestions');
+        setSlugQueryText(routeSlug.replace(/[-_]+/g, ' '));
       })
       .finally(() => {
         if (!cancelled) setSlugLoading(false);
@@ -342,14 +452,32 @@ export default function App() {
     };
   }, [routeSlug]);
 
-  // Dynamically sync <title>, <meta description>, og tags, and VideoObject JSON-LD schema
+  // Dynamically sync <title>, <meta description>, og tags, and VideoObject/Article JSON-LD schema
   useEffect(() => {
+    const activeGuide =
+      !routeSlug && activeTab === 'skincare-guides' && blogSlug
+        ? blogs.find((b) => b.slug === blogSlug) || null
+        : null;
+
     const activeDocTitle = slugVideo
       ? `${slugVideo.title} — Popaholics TV`
+      : routeSlug && slugMatchType === 'suggestions' && slugQueryText
+      ? `Related Videos for "${slugQueryText}" — Popaholics TV`
+      : activeGuide
+      ? `${activeGuide.title} — Skincare Guides | Popaholics TV`
+      : activeTab === 'skincare-guides' && !routeSlug
+      ? 'Skincare Guides & Clinical Pore Care Library — Popaholics TV'
       : siteSettings.siteTitle;
+
     const slugPlainDesc = slugVideo ? plainTextFromRichHtml(slugVideo.description || '') : '';
     const activeDesc = slugVideo
       ? slugPlainDesc || `${slugVideo.title} · ${slugVideo.categoryLabel} video on Popaholics TV.`
+      : routeSlug && slugMatchType === 'suggestions' && slugQueryText
+      ? `Browse skincare and extraction videos related to ${slugQueryText} on Popaholics TV.`
+      : activeGuide
+      ? activeGuide.summary || activeGuide.subtitle || siteSettings.metaDescription
+      : activeTab === 'skincare-guides' && !routeSlug
+      ? 'Explore 50+ evidence-based dermatology guides covering safe blackhead extraction, pore science, cysts, acne treatments, and calming spa recovery.'
       : siteSettings.metaDescription;
 
     document.title = activeDocTitle;
@@ -362,9 +490,9 @@ export default function App() {
     setMeta('meta[property="og:title"]', activeDocTitle);
     setMeta('meta[property="og:description"]', activeDesc);
 
-    const existingJsonLd = document.getElementById('video-jsonld');
+    const existingVideoJsonLd = document.getElementById('video-jsonld');
     if (slugVideo) {
-      const script = existingJsonLd || document.createElement('script');
+      const script = existingVideoJsonLd || document.createElement('script');
       script.id = 'video-jsonld';
       script.setAttribute('type', 'application/ld+json');
       const embedUrl =
@@ -382,13 +510,44 @@ export default function App() {
         embedUrl,
         url: `${window.location.origin}/${slugVideo.slug}/`,
       });
-      if (!existingJsonLd) {
+      if (!existingVideoJsonLd) {
         document.head.appendChild(script);
       }
-    } else if (existingJsonLd) {
-      existingJsonLd.remove();
+    } else if (existingVideoJsonLd) {
+      existingVideoJsonLd.remove();
     }
-  }, [siteSettings.metaDescription, siteSettings.siteTitle, slugVideo]);
+
+    const existingArticleJsonLd = document.getElementById('article-jsonld');
+    if (activeGuide) {
+      const script = existingArticleJsonLd || document.createElement('script');
+      script.id = 'article-jsonld';
+      script.setAttribute('type', 'application/ld+json');
+      script.textContent = JSON.stringify({
+        '@context': 'https://schema.org',
+        '@type': 'Article',
+        headline: activeGuide.title,
+        description: activeDesc,
+        image: activeGuide.coverImageUrl
+          ? [`${window.location.origin}${activeGuide.coverImageUrl.startsWith('/') ? '' : '/'}${activeGuide.coverImageUrl}`]
+          : undefined,
+        datePublished: activeGuide.publishedAt,
+        author: {
+          '@type': 'Person',
+          name: activeGuide.authorName,
+        },
+        publisher: {
+          '@type': 'Organization',
+          name: 'Popaholics TV',
+        },
+        mainEntityOfPage: `${window.location.origin}/guides/${activeGuide.slug}/`,
+      });
+      if (!existingArticleJsonLd) {
+        document.head.appendChild(script);
+      }
+    } else if (existingArticleJsonLd) {
+      existingArticleJsonLd.remove();
+    }
+  }, [activeTab, blogSlug, blogs, routeSlug, siteSettings.metaDescription, siteSettings.siteTitle, slugMatchType, slugQueryText, slugVideo]);
 
   // Debounce search input
   useEffect(() => {
@@ -411,12 +570,11 @@ export default function App() {
       setFetchError(null);
 
       try {
-        const effectiveCategory =
-          activeTab === 'for-you' ? 'all' : selectedCategory === 'for-you' ? 'all' : selectedCategory;
+        const effectiveCategory = selectedCategory;
 
         const params = new URLSearchParams({
           page: String(targetPage),
-          per_page: effectiveCategory === 'all' && activeTab !== 'for-you' ? '12' : '16',
+          per_page: effectiveCategory === 'all' ? '12' : '16',
           category: effectiveCategory,
           seed: String(seedOverride ?? shuffleSeed),
         });
@@ -454,14 +612,14 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (!routeSlug && (activeTab === 'home' || activeTab === 'for-you')) {
+    if (!routeSlug && activeTab === 'home') {
       void fetchVideos(1, false);
     }
   }, [activeTab, debouncedSearch, fetchVideos, routeSlug, selectedCategory]);
 
   // Infinite scroll sentinel: wait 2 seconds at the bottom so the footer is clearly visible before loading more
   useEffect(() => {
-    if (routeSlug || (activeTab !== 'home' && activeTab !== 'for-you')) return;
+    if (routeSlug || activeTab !== 'home') return;
     if (loading || loadingMore || page >= totalPages) return;
 
     const sentinel = loadMoreSentinelRef.current;
@@ -588,22 +746,34 @@ export default function App() {
 
   const navigateToHome = useCallback(
     (tab: AppTab) => {
-      if (typeof window !== 'undefined' && window.location.pathname !== '/') {
-        window.history.pushState({}, '', '/');
+      const targetPath = tab === 'skincare-guides' ? '/guides/' : '/';
+      if (typeof window !== 'undefined' && window.location.pathname !== targetPath) {
+        window.history.pushState({}, '', targetPath);
       }
       setRouteSlug(null);
       setActiveTab(tab);
       setPlayingVideoId(null);
-      if (tab === 'for-you') {
-        setSelectedCategory('for-you');
-      } else if (tab === 'home' && selectedCategory === 'for-you') {
-        setSelectedCategory('all');
+      if (tab === 'skincare-guides') {
+        setBlogSlug(null);
       }
       setShuffleSeed(Math.floor(Math.random() * 1_000_000_000) + 1);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
-    [selectedCategory]
+    []
   );
+
+  const navigateToGuideSlug = useCallback((slug: string | null) => {
+    const clean = slug ? slug.replace(/^\/+|\/+$/g, '') : null;
+    const targetPath = clean ? `/guides/${clean}/` : '/guides/';
+    if (typeof window !== 'undefined' && window.location.pathname !== targetPath) {
+      window.history.pushState({}, '', targetPath);
+    }
+    setRouteSlug(null);
+    setActiveTab('skincare-guides');
+    setBlogSlug(clean);
+    setPlayingVideoId(null);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
 
   const navigateToSlug = useCallback((slug: string) => {
     const clean = slug.replace(/^\/+|\/+$/g, '');
@@ -612,6 +782,7 @@ export default function App() {
       window.history.pushState({}, '', `/${clean}/`);
     }
     setRouteSlug(clean);
+    setBlogSlug(null);
     setActiveTab('home');
     setPlayingVideoId(null);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -629,28 +800,15 @@ export default function App() {
       );
     }
 
-    if (activeTab === 'for-you' || selectedCategory === 'for-you') {
-      const seededJitter = (id: string) => {
-        let h = shuffleSeed >>> 0;
-        for (let i = 0; i < id.length; i++) {
-          h = Math.imul(h ^ id.charCodeAt(i), 2654435761) >>> 0;
-        }
-        return (h % 9) - 4;
-      };
-      return [...videos].sort(
-        (a, b) => scoreVideo(b) + seededJitter(b.id) - (scoreVideo(a) + seededJitter(a.id))
-      );
-    }
-
     return videos;
-  }, [activeTab, debouncedSearch, savedVideos, scoreVideo, selectedCategory, shuffleSeed, videos]);
+  }, [activeTab, debouncedSearch, savedVideos, shuffleSeed, videos]);
 
-  const isPersonalizedView = activeTab === 'for-you' || selectedCategory === 'for-you';
+  const isPersonalizedView = false;
 
   // Keyboard ArrowDown / ArrowUp: step through feed videos one-by-one like Shorts
   feedCardRefs.current.length = displayedVideos.length;
   useEffect(() => {
-    if (routeSlug || (activeTab !== 'home' && activeTab !== 'for-you' && activeTab !== 'saved')) {
+    if (routeSlug || (activeTab !== 'home' && activeTab !== 'saved')) {
       return;
     }
 
@@ -800,8 +958,13 @@ export default function App() {
   const handleVideoEnded = useCallback(
     (finishedVideo: VideoItem) => {
       if (routeSlug) {
-        if (slugRelated.length > 0) {
+        if (slugVideo && slugRelated.length > 0) {
           handlePlayVideo(slugRelated[0]);
+        } else if (!slugVideo && slugSuggestions.length > 0) {
+          const idx = slugSuggestions.findIndex((v) => v.id === finishedVideo.id);
+          const next = idx >= 0 ? slugSuggestions[idx + 1] : slugSuggestions[0];
+          if (next) handlePlayVideo(next);
+          else setPlayingVideoId(null);
         } else {
           setPlayingVideoId(null);
         }
@@ -816,7 +979,7 @@ export default function App() {
         setPlayingVideoId(null);
       }
     },
-    [displayedVideos, handlePlayVideo, routeSlug, slugRelated]
+    [displayedVideos, handlePlayVideo, routeSlug, slugRelated, slugSuggestions, slugVideo]
   );
 
   const handleVideoUnavailable = useCallback(
@@ -861,6 +1024,7 @@ export default function App() {
         }
         setVideos((prev) => prev.filter((v) => v.id !== video.id));
         setSlugRelated((prev) => prev.filter((v) => v.id !== video.id));
+        setSlugSuggestions((prev) => prev.filter((v) => v.id !== video.id));
         setTotalItems((prev) => Math.max(0, prev - 1));
         setAdminNotice({ kind: 'success', text: `Permanently deleted "${video.title}".` });
         if (routeSlug && slugVideo?.id === video.id) {
@@ -920,6 +1084,9 @@ export default function App() {
       setSlugRelated((prev) =>
         prev.map((v) => (v.id === video.id ? { ...v, description: saved.description } : v))
       );
+      setSlugSuggestions((prev) =>
+        prev.map((v) => (v.id === video.id ? { ...v, description: saved.description } : v))
+      );
       updateSavedVideoDescription(video.id, saved.description);
       setAdminNotice({
         kind: 'success',
@@ -965,14 +1132,14 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => navigateToHome('for-you')}
+              onClick={() => navigateToHome('skincare-guides')}
               className={`py-1 whitespace-nowrap shrink-0 transition-colors ${
-                !routeSlug && activeTab === 'for-you' && legalModal !== 'contact'
+                !routeSlug && activeTab === 'skincare-guides' && legalModal !== 'contact'
                   ? 'text-zinc-900 dark:text-zinc-50 border-b-2 border-[#E07E33]'
                   : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
               }`}
             >
-              For You
+              Skincare Guides
             </button>
             <button
               type="button"
@@ -1092,6 +1259,15 @@ export default function App() {
               onRecordView={recordServerView}
             />
           </div>
+        ) : activeTab === 'skincare-guides' && !routeSlug ? (
+          <div className="w-full pb-16 md:pb-6">
+            <SkincareGuidesView
+              blogs={blogs}
+              loading={blogsLoading}
+              selectedSlug={blogSlug}
+              onSelectSlug={navigateToGuideSlug}
+            />
+          </div>
         ) : (
           /* Centered Symmetrical 3-Column Layout: 300px + gap + 820px + gap + 300px */
           <div className="w-full max-w-[1520px] mx-auto px-3 sm:px-4 pt-4 sm:pt-6 pb-8 flex justify-center items-start gap-5 xl:gap-7">
@@ -1131,24 +1307,85 @@ export default function App() {
                         <div className="h-3.5 w-1/2 rounded bg-zinc-200 dark:bg-zinc-800" />
                       </div>
                     </div>
-                  ) : slugNotFound || !slugVideo ? (
-                    <div className="rounded-2xl bg-white dark:bg-[#151921] border border-zinc-200 dark:border-zinc-800 p-8 text-center space-y-3">
-                      <h1 className="text-lg font-bold text-zinc-900 dark:text-zinc-50">
-                        Video Not Found
-                      </h1>
-                      <p className="text-sm text-zinc-500 dark:text-zinc-400 break-words">
-                        The requested video permalink <span className="font-mono break-all">/{routeSlug}/</span> could not be found.
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => navigateToHome('home')}
-                        className="min-h-[40px] px-5 rounded-xl bg-[#E07E33] text-white text-xs font-semibold"
-                      >
-                        Browse Feed
-                      </button>
+                  ) : !slugVideo ? (
+                    <div className="space-y-5">
+                      <div className="rounded-2xl bg-amber-50/75 dark:bg-[#1E1A16] border border-[#E07E33]/35 px-5 py-4 space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h1 className="text-base sm:text-lg font-bold text-zinc-900 dark:text-zinc-50">
+                            Showing related videos for &ldquo;{slugQueryText || routeSlug.replace(/[-_]+/g, ' ')}&rdquo;
+                          </h1>
+                          <button
+                            type="button"
+                            onClick={() => navigateToHome('home')}
+                            className="text-xs font-semibold text-[#C8641B] dark:text-[#EE8B42] hover:underline"
+                          >
+                            Browse All Videos →
+                          </button>
+                        </div>
+                        <p className="text-xs sm:text-sm text-zinc-600 dark:text-zinc-300 leading-relaxed">
+                          The exact archive link <span className="font-mono break-all">/{routeSlug}/</span> could not be found, so we curated the closest matching videos from our library below.
+                        </p>
+                      </div>
+
+                      {slugSuggestions.length > 0 ? (
+                        <div className="flex flex-col gap-5">
+                          {slugSuggestions.map((sug, idx) => (
+                            <React.Fragment key={sug.id}>
+                              <VideoCard
+                                video={sug}
+                                colorIndex={idx}
+                                isPlaying={playingVideoId === sug.id}
+                                shouldPreload={idx === 0 && detectVideoPlatform(sug) === 'youtube'}
+                                isLiked={likedIds.includes(sug.id)}
+                                isSaved={savedVideos.some((v) => v.id === sug.id)}
+                                isAdmin={adminVerified}
+                                adminToken={adminVerified ? adminToken : null}
+                                commentCount={commentCounts[normalizeCommentVideoId(sug.id)]}
+                                onPlay={handlePlayVideo}
+                                onOpenSlug={(v) => navigateToSlug(v.slug)}
+                                onEnded={handleVideoEnded}
+                                onToggleLike={toggleLike}
+                                onToggleSave={toggleSave}
+                                onCommentCountChange={handleCommentCountChange}
+                                onAdminSaveDescription={adminVerified ? handleAdminSaveDescription : undefined}
+                                onAdminDelete={adminVerified ? handleAdminDeleteVideo : undefined}
+                              />
+                              {(idx + 1) % adInterval === 0 && adsState.inFeedAds.length > 0 && (
+                                <InFeedAdSlot
+                                  slotKey={`sug-${routeSlug}-${idx + 1}`}
+                                  placementIndex={Math.floor((idx + 1) / adInterval)}
+                                  activeAds={adsState.inFeedAds}
+                                  onTrackView={trackAdView}
+                                  onTrackClick={trackAdClick}
+                                />
+                              )}
+                            </React.Fragment>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="rounded-2xl bg-white dark:bg-[#151921] border border-zinc-200 dark:border-zinc-800 p-8 text-center space-y-3">
+                          <p className="text-sm text-zinc-500 dark:text-zinc-400">
+                            No matching videos are currently available.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => navigateToHome('home')}
+                            className="min-h-[40px] px-5 rounded-xl bg-[#E07E33] text-white text-xs font-semibold"
+                          >
+                            Browse Full Feed
+                          </button>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <>
+                      {slugMatchType === 'fuzzy' && slugQueryText && (
+                        <div className="rounded-xl bg-amber-50/75 dark:bg-[#1E1A16] border border-[#E07E33]/30 px-4 py-2.5 text-xs text-zinc-700 dark:text-zinc-200 flex flex-wrap items-center justify-between gap-2">
+                          <span>
+                            Matched from link <strong className="font-semibold">&ldquo;{slugQueryText}&rdquo;</strong> — showing the closest video in our archive.
+                          </span>
+                        </div>
+                      )}
                       <VideoCard
                         video={slugVideo}
                         isPlaying={playingVideoId === slugVideo.id}
@@ -1434,15 +1671,15 @@ export default function App() {
 
         <button
           type="button"
-          onClick={() => navigateToHome('for-you')}
+          onClick={() => navigateToHome('skincare-guides')}
           className={`h-full flex flex-col items-center justify-center gap-0.5 transition-colors ${
-            !routeSlug && activeTab === 'for-you'
+            !routeSlug && activeTab === 'skincare-guides'
               ? 'text-[#C8641B] dark:text-[#EE8B42]'
               : 'text-zinc-500 dark:text-zinc-400'
           }`}
         >
-          <Sparkles className="w-5 h-5" aria-hidden="true" />
-          <span className="text-[10px] font-medium tracking-tight">For You</span>
+          <BookOpen className="w-5 h-5" aria-hidden="true" />
+          <span className="text-[10px] font-medium tracking-tight">Guides</span>
         </button>
 
         <button
@@ -1483,6 +1720,9 @@ export default function App() {
         onNavigateSlug={(slug) => navigateToSlug(slug)}
         onConfigUpdated={() => {
           void fetchPublicBootstrap();
+        }}
+        onBlogsUpdated={() => {
+          void loadBlogsFeed();
         }}
         onCatalogUpdated={() => {
           lastShortsSeedRef.current = null;

@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowUp,
   BarChart3,
+  BookOpen,
   Check,
   CheckCircle2,
   CheckSquare,
@@ -57,6 +58,8 @@ import { RichDescriptionEditor } from './RichDescriptionEditor';
 import type {
   AdminAuthStatus,
   AdsConfig,
+  AffiliateProduct,
+  BlogPostItem,
   CatalogVerifyResponse,
   CatalogVerifyResult,
   ContactMessage,
@@ -81,10 +84,11 @@ interface AdminStudioModalProps {
   onClose: () => void;
   onCatalogUpdated: () => void;
   onConfigUpdated: () => void;
+  onBlogsUpdated?: () => void;
   onNavigateSlug?: (slug: string) => void;
 }
 
-type StudioTab = 'add-video' | 'manage-videos' | 'ad-manager' | 'wordpress' | 'messages' | 'settings';
+type StudioTab = 'add-video' | 'manage-videos' | 'blog-manager' | 'ad-manager' | 'wordpress' | 'messages' | 'settings';
 type AddSubMode = 'single' | 'search' | 'channel' | 'urls';
 type CategoryOption = Exclude<VideoCategoryId, 'all' | 'for-you'> | 'auto';
 
@@ -185,6 +189,7 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
   onClose,
   onCatalogUpdated,
   onConfigUpdated,
+  onBlogsUpdated,
   onNavigateSlug,
 }) => {
   const [authStatus, setAuthStatus] = useState<AdminAuthStatus | null>(null);
@@ -317,6 +322,40 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [messagesFilter, setMessagesFilter] = useState<'all' | 'unread'>('all');
 
+  // Blog Manager state (Skincare Guides)
+  const [libBlogs, setLibBlogs] = useState<BlogPostItem[]>([]);
+  const [loadingBlogs, setLoadingBlogs] = useState(false);
+  const [blogSearchFilter, setBlogSearchFilter] = useState('');
+  const [blogCategoryFilter, setBlogCategoryFilter] = useState<string>('all');
+  const [editingBlogId, setEditingBlogId] = useState<string | null>(null); // 'new' or blog.id
+  const [blogSlugTouched, setBlogSlugTouched] = useState(false);
+  const [savingBlog, setSavingBlog] = useState(false);
+  const [blogDraft, setBlogDraft] = useState<{
+    title: string;
+    subtitle: string;
+    slug: string;
+    category: Exclude<VideoCategoryId, 'all' | 'for-you'>;
+    authorName: string;
+    readTimeMinutes: number;
+    coverImageUrl: string;
+    summary: string;
+    contentHtml: string;
+    pinned: boolean;
+    affiliateProducts: AffiliateProduct[];
+  }>({
+    title: '',
+    subtitle: '',
+    slug: '',
+    category: 'blackheads',
+    authorName: 'Dr. Elena Rostova, Clinical Esthetician',
+    readTimeMinutes: 5,
+    coverImageUrl: '/src/assets/images/academic_comedone_anatomy_1797082622912.jpg',
+    summary: '',
+    contentHtml: '',
+    pinned: false,
+    affiliateProducts: [],
+  });
+
   const authHeaders = useMemo<Record<string, string>>(() => {
     const headers: Record<string, string> = {};
     if (adminToken) headers.Authorization = `Bearer ${adminToken}`;
@@ -434,6 +473,28 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
     }
   }, [adminToken, onSetAdminToken]);
 
+  const loadBlogs = useCallback(async () => {
+    if (!adminToken) return;
+    setLoadingBlogs(true);
+    try {
+      const res = await fetch('/api/admin/blogs', {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      if (res.status === 401) {
+        onSetAdminToken(null);
+        return;
+      }
+      if (res.ok) {
+        const data = (await res.json()) as { blogs?: BlogPostItem[] };
+        setLibBlogs(Array.isArray(data.blogs) ? data.blogs : []);
+      }
+    } catch {
+      setErrorBanner('Could not load Skincare Guides.');
+    } finally {
+      setLoadingBlogs(false);
+    }
+  }, [adminToken, onSetAdminToken]);
+
   useEffect(() => {
     if (!open) return;
     setAuthError(null);
@@ -446,10 +507,11 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
   useEffect(() => {
     if (!open || !adminToken) return;
     void loadLibrary();
+    void loadBlogs();
     void loadAds();
     void loadSiteSettings();
     void loadMessages();
-  }, [open, adminToken, loadLibrary, loadAds, loadSiteSettings, loadMessages]);
+  }, [open, adminToken, loadLibrary, loadBlogs, loadAds, loadSiteSettings, loadMessages]);
 
   const kpiStats = useMemo(() => {
     let totalViews = 0;
@@ -1378,6 +1440,245 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
     }
   };
 
+  // Blog Manager handlers
+  const ACADEMIC_COVER_PRESETS: Array<{ label: string; url: string }> = [
+    {
+      label: 'Comedone Anatomy',
+      url: '/src/assets/images/academic_comedone_anatomy_1797082622912.jpg',
+    },
+    {
+      label: 'Pore Microscopy',
+      url: '/src/assets/images/academic_pore_microscopy_1797082621213.jpg',
+    },
+    {
+      label: 'Acne Dermatology',
+      url: '/src/assets/images/academic_acne_dermatology_1797082621175.jpg',
+    },
+    {
+      label: 'Cyst Pathology',
+      url: '/src/assets/images/academic_cyst_pathology_1797082622007.jpg',
+    },
+    {
+      label: 'Spa Lymphatic Care',
+      url: '/src/assets/images/academic_spa_lymphatic_1797082623667.jpg',
+    },
+    {
+      label: 'Extraction Tools',
+      url: '/src/assets/images/academic_extraction_tools_1797082622613.jpg',
+    },
+  ];
+
+  const openNewBlogEditor = () => {
+    setErrorBanner(null);
+    setStatusBanner(null);
+    setEditingBlogId('new');
+    setBlogSlugTouched(false);
+    setBlogDraft({
+      title: '',
+      subtitle: '',
+      slug: '',
+      category: 'blackheads',
+      authorName: 'Dr. Elena Rostova, Clinical Esthetician',
+      readTimeMinutes: 5,
+      coverImageUrl: '/src/assets/images/academic_comedone_anatomy_1797082622912.jpg',
+      summary: '',
+      contentHtml: '',
+      pinned: false,
+      affiliateProducts: [],
+    });
+  };
+
+  const openEditBlogEditor = (blog: BlogPostItem) => {
+    setErrorBanner(null);
+    setStatusBanner(null);
+    setEditingBlogId(blog.id);
+    setBlogSlugTouched(true);
+    setBlogDraft({
+      title: blog.title,
+      subtitle: blog.subtitle || '',
+      slug: blog.slug,
+      category: blog.category,
+      authorName: blog.authorName,
+      readTimeMinutes: blog.readTimeMinutes || 5,
+      coverImageUrl: blog.coverImageUrl,
+      summary: blog.summary,
+      contentHtml: blog.contentHtml,
+      pinned: Boolean(blog.pinned),
+      affiliateProducts: Array.isArray(blog.affiliateProducts)
+        ? blog.affiliateProducts.map((p) => ({ ...p }))
+        : [],
+    });
+  };
+
+  const handleAddAffiliateProductRow = () => {
+    setBlogDraft((prev) => ({
+      ...prev,
+      affiliateProducts: [
+        ...prev.affiliateProducts,
+        {
+          id: `prod-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          title: '',
+          description: '',
+          priceHint: '$19.99',
+          imageUrl: '/src/assets/images/academic_extraction_tools_1797082622613.jpg',
+          affiliateUrl: 'https://www.amazon.com/dp/?tag=popaholicstv-20',
+          ctaLabel: 'Check Price on Amazon',
+        },
+      ],
+    }));
+  };
+
+  const handleSaveBlog = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminToken || !blogDraft.title.trim()) {
+      setErrorBanner('Article title is required.');
+      return;
+    }
+    setSavingBlog(true);
+    setErrorBanner(null);
+    setStatusBanner(null);
+    try {
+      const isNew = editingBlogId === 'new';
+      const url = isNew
+        ? '/api/admin/blogs'
+        : `/api/admin/blogs/${encodeURIComponent(editingBlogId!)}`;
+      const method = isNew ? 'POST' : 'PUT';
+
+      const cleanContent = sanitizeRichDescriptionHtml(
+        blogDraft.contentHtml,
+        MAX_RICH_DESCRIPTION_LENGTH
+      );
+      const wordCount = plainTextFromRichHtml(cleanContent).split(/\s+/).filter(Boolean).length;
+      const estimatedRead = Math.max(1, Number(blogDraft.readTimeMinutes) || Math.ceil(wordCount / 180));
+
+      const payload = {
+        title: blogDraft.title.trim(),
+        subtitle: blogDraft.subtitle.trim() || undefined,
+        slug: blogDraft.slug.trim(),
+        category: blogDraft.category,
+        authorName: blogDraft.authorName.trim() || 'Skincare Expert',
+        readTimeMinutes: estimatedRead,
+        coverImageUrl: blogDraft.coverImageUrl.trim(),
+        summary: blogDraft.summary.trim(),
+        contentHtml: cleanContent,
+        pinned: blogDraft.pinned,
+        affiliateProducts: blogDraft.affiliateProducts
+          .filter((p) => p.title.trim() && p.affiliateUrl.trim())
+          .map((p) => ({
+            ...p,
+            title: p.title.trim(),
+            description: p.description.trim(),
+            priceHint: p.priceHint?.trim() || undefined,
+            imageUrl: p.imageUrl.trim() || blogDraft.coverImageUrl.trim(),
+            affiliateUrl: p.affiliateUrl.trim(),
+            ctaLabel: p.ctaLabel?.trim() || 'Check Price on Amazon',
+          })),
+      };
+
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
+        body: JSON.stringify(payload),
+      });
+      if (res.status === 401) {
+        onSetAdminToken(null);
+        return;
+      }
+      const data = (await res.json()) as { blog?: BlogPostItem; error?: string };
+      if (!res.ok || !data.blog) {
+        setErrorBanner(data.error || 'Could not save article.');
+        return;
+      }
+
+      const saved = data.blog;
+      setLibBlogs((prev) => {
+        const next = isNew
+          ? [saved, ...prev]
+          : prev.map((b) => (b.id === saved.id ? saved : b));
+        return next.sort((a, b) => {
+          if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+          return b.publishedAt.localeCompare(a.publishedAt);
+        });
+      });
+      setEditingBlogId(null);
+      setStatusBanner(
+        isNew
+          ? `Published guide "${saved.title}" (/guides/${saved.slug}/).`
+          : `Updated guide "${saved.title}".`
+      );
+      onBlogsUpdated?.();
+    } catch {
+      setErrorBanner('Network error while saving article.');
+    } finally {
+      setSavingBlog(false);
+    }
+  };
+
+  const handleToggleBlogPinned = async (blog: BlogPostItem) => {
+    if (!adminToken) return;
+    try {
+      const res = await fetch(`/api/admin/blogs/${encodeURIComponent(blog.id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
+        body: JSON.stringify({ pinned: !blog.pinned }),
+      });
+      if (res.status === 401) {
+        onSetAdminToken(null);
+        return;
+      }
+      if (res.ok) {
+        const data = (await res.json()) as { blog: BlogPostItem };
+        setLibBlogs((prev) =>
+          prev
+            .map((b) => (b.id === blog.id ? data.blog : b))
+            .sort((a, b) => {
+              if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+              return b.publishedAt.localeCompare(a.publishedAt);
+            })
+        );
+        onBlogsUpdated?.();
+      }
+    } catch {
+      setErrorBanner('Could not update pin state.');
+    }
+  };
+
+  const handleDeleteBlog = async (blog: BlogPostItem) => {
+    if (!adminToken) return;
+    try {
+      const res = await fetch(`/api/admin/blogs/${encodeURIComponent(blog.id)}`, {
+        method: 'DELETE',
+        headers: authHeaders,
+      });
+      if (res.status === 401) {
+        onSetAdminToken(null);
+        return;
+      }
+      if (res.ok) {
+        setLibBlogs((prev) => prev.filter((b) => b.id !== blog.id));
+        if (editingBlogId === blog.id) setEditingBlogId(null);
+        setStatusBanner(`Deleted guide "${blog.title}".`);
+        onBlogsUpdated?.();
+      }
+    } catch {
+      setErrorBanner('Could not delete guide.');
+    }
+  };
+
+  const filteredLibBlogs = useMemo(() => {
+    const q = blogSearchFilter.trim().toLowerCase();
+    return libBlogs.filter((b) => {
+      if (blogCategoryFilter !== 'all' && b.category !== blogCategoryFilter) return false;
+      if (
+        q &&
+        !`${b.title} ${b.slug} ${b.authorName} ${b.categoryLabel}`.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [libBlogs, blogCategoryFilter, blogSearchFilter]);
+
   const filteredInboxMessages = useMemo(() => {
     if (messagesFilter === 'unread') {
       return inboxMessages.filter((m) => !m.read);
@@ -1814,6 +2115,7 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
                   [
                     { id: 'add-video', label: 'Add Video', icon: Plus },
                     { id: 'manage-videos', label: 'Manage Videos', icon: ListVideo },
+                    { id: 'blog-manager', label: 'Blog Manager', icon: BookOpen, badge: libBlogs.length },
                     { id: 'ad-manager', label: 'Ad Manager', icon: Megaphone },
                     { id: 'wordpress', label: 'WordPress Import', icon: FileCode2 },
                     { id: 'messages', label: 'Messages', icon: Mail, badge: unreadCount },
@@ -1837,6 +2139,8 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
                         setStatusBanner(null);
                         if (t.id === 'messages') {
                           void loadMessages();
+                        } else if (t.id === 'blog-manager') {
+                          void loadBlogs();
                         }
                       }}
                       className={`min-h-[38px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
@@ -2664,6 +2968,478 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
                                 </div>
                               </div>
                             )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Tab 2.5: Skincare Blog Manager */}
+              {activeTab === 'blog-manager' && (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-50">
+                        Skincare Guides &amp; Amazon Affiliate Articles
+                      </h3>
+                      <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                        Create, edit, or pin long-form US dermatology guides and pair Amazon Recommended Skincare Tools
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={openNewBlogEditor}
+                      className="min-h-[38px] px-4 rounded-xl bg-[#E07E33] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-95"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>New Skincare Guide</span>
+                    </button>
+                  </div>
+
+                  {editingBlogId && (
+                    <form
+                      onSubmit={handleSaveBlog}
+                      className="rounded-2xl border-2 border-[#E07E33]/40 bg-zinc-50/90 dark:bg-zinc-900/70 p-4 sm:p-5 space-y-4"
+                    >
+                      <div className="flex items-center justify-between gap-2 pb-2 border-b border-zinc-200 dark:border-zinc-800">
+                        <h4 className="text-sm font-bold text-zinc-900 dark:text-zinc-50">
+                          {editingBlogId === 'new' ? 'Create New Skincare Guide' : 'Edit Skincare Guide'}
+                        </h4>
+                        <button
+                          type="button"
+                          onClick={() => setEditingBlogId(null)}
+                          className="text-xs font-medium text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="sm:col-span-2">
+                          <label className="block text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 mb-1">
+                            Article Title *
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={blogDraft.title}
+                            onChange={(e) => {
+                              const nextTitle = e.target.value;
+                              setBlogDraft((prev) => ({
+                                ...prev,
+                                title: nextTitle,
+                                slug: blogSlugTouched ? prev.slug : slugifyClient(nextTitle),
+                              }));
+                            }}
+                            placeholder="e.g., Clinical Blackhead Extraction: Dermatology Safety Guide"
+                            className="w-full min-h-[38px] px-3 rounded-xl bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-sm"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 mb-1">
+                            URL Slug (/guides/{blogDraft.slug || '...'}/)
+                          </label>
+                          <input
+                            type="text"
+                            value={blogDraft.slug}
+                            onChange={(e) => {
+                              setBlogSlugTouched(true);
+                              setBlogDraft((prev) => ({
+                                ...prev,
+                                slug: slugifyClient(e.target.value),
+                              }));
+                            }}
+                            className="w-full min-h-[38px] px-3 rounded-xl bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-xs font-mono"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 mb-1">
+                            Category
+                          </label>
+                          <select
+                            value={blogDraft.category}
+                            onChange={(e) =>
+                              setBlogDraft((prev) => ({
+                                ...prev,
+                                category: e.target.value as Exclude<
+                                  VideoCategoryId,
+                                  'all' | 'for-you'
+                                >,
+                              }))
+                            }
+                            className="w-full min-h-[38px] px-3 rounded-xl bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-xs"
+                          >
+                            {NICHE_CATEGORIES.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 mb-1">
+                            Author Name
+                          </label>
+                          <input
+                            type="text"
+                            value={blogDraft.authorName}
+                            onChange={(e) =>
+                              setBlogDraft((prev) => ({ ...prev, authorName: e.target.value }))
+                            }
+                            className="w-full min-h-[38px] px-3 rounded-xl bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-xs"
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 mb-1">
+                              Read Time (min)
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={60}
+                              value={blogDraft.readTimeMinutes}
+                              onChange={(e) =>
+                                setBlogDraft((prev) => ({
+                                  ...prev,
+                                  readTimeMinutes: Math.max(1, Number(e.target.value) || 5),
+                                }))
+                              }
+                              className="w-full min-h-[38px] px-3 rounded-xl bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-xs font-mono"
+                            />
+                          </div>
+                          <div className="flex items-end pb-1.5">
+                            <label className="inline-flex items-center gap-2 text-xs font-medium text-zinc-700 dark:text-zinc-200 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={blogDraft.pinned}
+                                onChange={(e) =>
+                                  setBlogDraft((prev) => ({ ...prev, pinned: e.target.checked }))
+                                }
+                                className="rounded border-zinc-300 text-[#E07E33]"
+                              />
+                              <span>Pin as Featured</span>
+                            </label>
+                          </div>
+                        </div>
+
+                        <div className="sm:col-span-2">
+                          <label className="block text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 mb-1">
+                            Academic / Clinical Cover Image URL
+                          </label>
+                          <input
+                            type="text"
+                            value={blogDraft.coverImageUrl}
+                            onChange={(e) =>
+                              setBlogDraft((prev) => ({ ...prev, coverImageUrl: e.target.value }))
+                            }
+                            placeholder="/src/assets/images/..."
+                            className="w-full min-h-[38px] px-3 rounded-xl bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-xs font-mono"
+                          />
+                          <div className="flex flex-wrap gap-1.5 mt-1.5">
+                            {ACADEMIC_COVER_PRESETS.map((preset) => (
+                              <button
+                                key={preset.url}
+                                type="button"
+                                onClick={() =>
+                                  setBlogDraft((prev) => ({ ...prev, coverImageUrl: preset.url }))
+                                }
+                                className={`px-2 py-1 rounded-lg text-[10px] font-medium border transition-colors ${
+                                  blogDraft.coverImageUrl === preset.url
+                                    ? 'border-[#E07E33] bg-[#E07E33]/15 text-[#C8641B] dark:text-[#EE8B42]'
+                                    : 'border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300'
+                                }`}
+                              >
+                                {preset.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="sm:col-span-2">
+                          <label className="block text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 mb-1">
+                            SEO Summary / Card Excerpt
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={blogDraft.summary}
+                            onChange={(e) =>
+                              setBlogDraft((prev) => ({ ...prev, summary: e.target.value }))
+                            }
+                            placeholder="Brief 1-2 sentence overview for the Skincare Guides listing card and meta description..."
+                            className="w-full p-2.5 rounded-xl bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-xs"
+                          />
+                        </div>
+
+                        <div className="sm:col-span-2">
+                          <label className="block text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 mb-1">
+                            Article Body (Supports H2/H3 Headings, Bold, Lists &amp; Word/Docs Paste)
+                          </label>
+                          <RichDescriptionEditor
+                            value={blogDraft.contentHtml}
+                            onChange={(nextHtml) =>
+                              setBlogDraft((prev) => ({ ...prev, contentHtml: nextHtml }))
+                            }
+                            minHeightClass="min-h-[200px]"
+                            maxLength={MAX_RICH_DESCRIPTION_LENGTH}
+                            ariaLabel="Skincare guide article editor"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Recommended Amazon Affiliate Products Builder */}
+                      <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/60 p-3.5 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <h5 className="text-xs font-bold text-zinc-900 dark:text-zinc-100">
+                              Recommended Skincare Tools (Amazon Affiliate Cards)
+                            </h5>
+                            <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                              Rendered in the sidebar Recommended Skincare Tools box with rel=&quot;nofollow noopener sponsored&quot;
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleAddAffiliateProductRow}
+                            className="min-h-[32px] px-3 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-[11px] font-semibold inline-flex items-center gap-1"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Add Product</span>
+                          </button>
+                        </div>
+
+                        {blogDraft.affiliateProducts.length === 0 ? (
+                          <p className="text-[11px] text-zinc-500 dark:text-zinc-400 italic">
+                            No affiliate tools linked yet. Click &ldquo;Add Product&rdquo; to attach Amazon product cards.
+                          </p>
+                        ) : (
+                          <div className="space-y-3">
+                            {blogDraft.affiliateProducts.map((prod, idx) => {
+                              const updateProd = (patch: Partial<AffiliateProduct>) =>
+                                setBlogDraft((prev) => ({
+                                  ...prev,
+                                  affiliateProducts: prev.affiliateProducts.map((item, i) =>
+                                    i === idx ? { ...item, ...patch } : item
+                                  ),
+                                }));
+                              return (
+                                <div
+                                  key={prod.id}
+                                  className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/50 p-3 space-y-2"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[11px] font-bold text-zinc-600 dark:text-zinc-300">
+                                      Tool #{idx + 1}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setBlogDraft((prev) => ({
+                                          ...prev,
+                                          affiliateProducts: prev.affiliateProducts.filter(
+                                            (_, i) => i !== idx
+                                          ),
+                                        }))
+                                      }
+                                      className="text-[11px] text-red-600 dark:text-red-400 hover:underline inline-flex items-center gap-1"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                      <span>Remove</span>
+                                    </button>
+                                  </div>
+                                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                    <input
+                                      type="text"
+                                      value={prod.title}
+                                      onChange={(e) => updateProd({ title: e.target.value })}
+                                      placeholder="Product Title"
+                                      className="sm:col-span-2 min-h-[34px] px-2.5 rounded-lg bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-xs"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={prod.priceHint || ''}
+                                      onChange={(e) => updateProd({ priceHint: e.target.value })}
+                                      placeholder="Price Hint ($18.99)"
+                                      className="min-h-[34px] px-2.5 rounded-lg bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-xs font-mono"
+                                    />
+                                    <input
+                                      type="url"
+                                      value={prod.affiliateUrl}
+                                      onChange={(e) => updateProd({ affiliateUrl: e.target.value })}
+                                      placeholder="https://www.amazon.com/dp/...?tag=popaholicstv-20"
+                                      className="sm:col-span-2 min-h-[34px] px-2.5 rounded-lg bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-xs font-mono"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={prod.ctaLabel || ''}
+                                      onChange={(e) => updateProd({ ctaLabel: e.target.value })}
+                                      placeholder="CTA (Check Price on Amazon)"
+                                      className="min-h-[34px] px-2.5 rounded-lg bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-xs"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={prod.imageUrl}
+                                      onChange={(e) => updateProd({ imageUrl: e.target.value })}
+                                      placeholder="Product image URL or /src/assets/images/..."
+                                      className="sm:col-span-3 min-h-[34px] px-2.5 rounded-lg bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-xs font-mono"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={prod.description}
+                                      onChange={(e) => updateProd({ description: e.target.value })}
+                                      placeholder="Short dermatological recommendation note..."
+                                      className="sm:col-span-3 min-h-[34px] px-2.5 rounded-lg bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-xs"
+                                    />
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setEditingBlogId(null)}
+                          className="min-h-[38px] px-4 rounded-xl text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={savingBlog}
+                          className="min-h-[38px] px-5 rounded-xl bg-[#E07E33] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+                        >
+                          {savingBlog ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Save className="w-4 h-4" />
+                          )}
+                          <span>
+                            {savingBlog
+                              ? 'Saving...'
+                              : editingBlogId === 'new'
+                              ? 'Publish Guide'
+                              : 'Save Guide Changes'}
+                          </span>
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {/* Search & Filter Blogs */}
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <div className="relative flex-1">
+                      <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="search"
+                        value={blogSearchFilter}
+                        onChange={(e) => setBlogSearchFilter(e.target.value)}
+                        placeholder="Filter guides by title, slug, or author..."
+                        className="w-full min-h-[38px] pl-9 pr-3 rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs"
+                      />
+                    </div>
+                    <select
+                      value={blogCategoryFilter}
+                      onChange={(e) => setBlogCategoryFilter(e.target.value)}
+                      className="min-h-[38px] px-3 rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs"
+                    >
+                      <option value="all">All Categories ({libBlogs.length})</option>
+                      {NICHE_CATEGORIES.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {loadingBlogs ? (
+                    <div className="py-10 flex justify-center">
+                      <Loader2 className="w-5 h-5 animate-spin text-[#E07E33]" />
+                    </div>
+                  ) : filteredLibBlogs.length === 0 ? (
+                    <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-8 text-center text-xs text-zinc-500">
+                      No skincare guides matched your filter.
+                    </div>
+                  ) : (
+                    <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
+                      {filteredLibBlogs.map((blog) => {
+                        const words = plainTextFromRichHtml(blog.contentHtml)
+                          .split(/\s+/)
+                          .filter(Boolean).length;
+                        return (
+                          <div
+                            key={blog.id}
+                            className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/60 dark:bg-zinc-900/40 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                          >
+                            <div className="flex items-start gap-3 min-w-0">
+                              <img
+                                src={blog.coverImageUrl}
+                                alt={blog.title}
+                                className="w-16 h-11 rounded-lg object-cover shrink-0 bg-zinc-800"
+                                referrerPolicy="no-referrer"
+                              />
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="px-2 py-0.5 rounded-md bg-[#E07E33]/15 text-[#C8641B] dark:text-[#EE8B42] text-[10px] font-semibold">
+                                    {blog.categoryLabel}
+                                  </span>
+                                  {blog.pinned && (
+                                    <span className="px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                                      Pinned
+                                    </span>
+                                  )}
+                                  <span className="text-[10px] font-mono text-zinc-500">
+                                    {words} words · {blog.affiliateProducts?.length || 0} Amazon tools
+                                  </span>
+                                </div>
+                                <p className="text-xs font-bold text-zinc-900 dark:text-zinc-100 truncate">
+                                  {blog.title}
+                                </p>
+                                <p className="text-[11px] font-mono text-zinc-500 truncate">
+                                  /guides/{blog.slug}/
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleBlogPinned(blog)}
+                                className={`min-h-[32px] px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 ${
+                                  blog.pinned
+                                    ? 'border-[#E07E33] bg-[#E07E33]/15 text-[#C8641B] dark:text-[#EE8B42]'
+                                    : 'border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300'
+                                }`}
+                                title="Pin to top"
+                              >
+                                <Pin className="w-3 h-3" />
+                                <span>{blog.pinned ? 'Pinned' : 'Pin'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openEditBlogEditor(blog)}
+                                className="min-h-[32px] px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-[11px] font-medium text-zinc-700 dark:text-zinc-200 inline-flex items-center gap-1 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                <span>Edit</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteBlog(blog)}
+                                className="min-h-[32px] min-w-[32px] rounded-lg text-zinc-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 flex items-center justify-center"
+                                aria-label={`Delete ${blog.title}`}
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
                           </div>
                         );
                       })}

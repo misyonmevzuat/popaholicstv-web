@@ -8,11 +8,6 @@ export const VIDEO_CATEGORIES: VideoCategory[] = [
     description: 'Latest curated skincare and extraction videos',
   },
   {
-    id: 'for-you',
-    label: 'For You',
-    description: 'Personalized feed based on your watch history and interests',
-  },
-  {
     id: 'blackheads',
     label: 'Blackheads',
     description: 'Deep blackhead and comedone extraction sessions',
