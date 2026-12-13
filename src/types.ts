@@ -75,6 +75,9 @@ export interface VideoItem {
   isShort?: boolean;
   pinned?: boolean;
   viewCount?: number;
+  likeCount?: number;
+  saveCount?: number;
+  shareCount?: number;
 }
 
 export interface ShortItem {
@@ -85,6 +88,9 @@ export interface ShortItem {
   thumbnailUrl: string;
   channelHint?: string;
   viewCount?: number;
+  likeCount?: number;
+  saveCount?: number;
+  shareCount?: number;
 }
 
 export interface VideosApiResponse {
@@ -316,6 +322,13 @@ export interface VisitorAnalyticsStats {
     city: string;
     deviceType: 'Mobile' | 'Desktop';
   }>;
+  engagementTotals?: {
+    totalViews: number;
+    totalLikes: number;
+    totalSaves: number;
+    totalShares: number;
+    totalComments: number;
+  };
   generatedAt: string;
 }
 

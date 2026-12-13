@@ -429,6 +429,23 @@ export default function App() {
           setSlugSuggestions([]);
           setSlugMatchType(data.matchType || 'exact');
           setPlayingVideoId(data.video.id);
+          const slugViewKey = data.video.youtubeId || data.video.id;
+          if (slugViewKey) {
+            void fetch(`/api/videos/${encodeURIComponent(slugViewKey)}/view`, {
+              method: 'POST',
+            })
+              .then((r) => (r.ok ? r.json() : null))
+              .then((vData: { youtubeId?: string; viewCount?: number } | null) => {
+                if (vData && typeof vData.viewCount === 'number') {
+                  setSlugVideo((prev) =>
+                    prev && (prev.youtubeId === vData.youtubeId || prev.id === vData.youtubeId)
+                      ? { ...prev, viewCount: vData.viewCount }
+                      : prev
+                  );
+                }
+              })
+              .catch(() => {});
+          }
           trackAnalyticsVideoWatch({
             videoId: data.video.id || data.video.youtubeId,
             videoTitle: data.video.title,
@@ -705,16 +722,25 @@ export default function App() {
   const recordServerView = useCallback(
     async (viewKey: string) => {
       if (!viewKey) return;
+      const matchesKey = (v: { id: string; youtubeId: string }) =>
+        v.youtubeId === viewKey || v.id === viewKey;
+
       setVideos((prev) =>
-        prev.map((v) =>
-          v.youtubeId === viewKey || v.id === viewKey
-            ? { ...v, viewCount: (v.viewCount ?? 0) + 1 }
-            : v
-        )
+        prev.map((v) => (matchesKey(v) ? { ...v, viewCount: (v.viewCount ?? 0) + 1 } : v))
       );
       setShorts((prev) =>
-        prev.map((s) => (s.youtubeId === viewKey ? { ...s, viewCount: (s.viewCount ?? 0) + 1 } : s))
+        prev.map((s) => (matchesKey(s) ? { ...s, viewCount: (s.viewCount ?? 0) + 1 } : s))
       );
+      setSlugVideo((prev) =>
+        prev && matchesKey(prev) ? { ...prev, viewCount: (prev.viewCount ?? 0) + 1 } : prev
+      );
+      setSlugRelated((prev) =>
+        prev.map((v) => (matchesKey(v) ? { ...v, viewCount: (v.viewCount ?? 0) + 1 } : v))
+      );
+      setSlugSuggestions((prev) =>
+        prev.map((v) => (matchesKey(v) ? { ...v, viewCount: (v.viewCount ?? 0) + 1 } : v))
+      );
+
       try {
         const res = await fetch(`/api/videos/${encodeURIComponent(viewKey)}/view`, {
           method: 'POST',
@@ -722,15 +748,22 @@ export default function App() {
         if (!res.ok) return;
         const data = (await res.json()) as { youtubeId: string; viewCount: number };
         if (typeof data.viewCount === 'number') {
+          const matchesServer = (v: { id: string; youtubeId: string }) =>
+            v.youtubeId === data.youtubeId || v.id === data.youtubeId;
           setVideos((prev) =>
-            prev.map((v) =>
-              v.youtubeId === data.youtubeId || v.id === data.youtubeId
-                ? { ...v, viewCount: data.viewCount }
-                : v
-            )
+            prev.map((v) => (matchesServer(v) ? { ...v, viewCount: data.viewCount } : v))
           );
           setShorts((prev) =>
-            prev.map((s) => (s.youtubeId === data.youtubeId ? { ...s, viewCount: data.viewCount } : s))
+            prev.map((s) => (matchesServer(s) ? { ...s, viewCount: data.viewCount } : s))
+          );
+          setSlugVideo((prev) =>
+            prev && matchesServer(prev) ? { ...prev, viewCount: data.viewCount } : prev
+          );
+          setSlugRelated((prev) =>
+            prev.map((v) => (matchesServer(v) ? { ...v, viewCount: data.viewCount } : v))
+          );
+          setSlugSuggestions((prev) =>
+            prev.map((v) => (matchesServer(v) ? { ...v, viewCount: data.viewCount } : v))
           );
           updateSavedVideoViewCount(data.youtubeId, data.viewCount);
         }
@@ -739,6 +772,138 @@ export default function App() {
       }
     },
     [updateSavedVideoViewCount]
+  );
+
+  const recordServerEngagement = useCallback(
+    async (
+      engageKey: string,
+      action: 'like' | 'unlike' | 'save' | 'unsave' | 'share'
+    ) => {
+      if (!engageKey) return;
+      const deltaPatch = <
+        T extends {
+          id: string;
+          youtubeId: string;
+          likeCount?: number;
+          saveCount?: number;
+          shareCount?: number;
+        },
+      >(
+        item: T
+      ): T => {
+        if (item.youtubeId !== engageKey && item.id !== engageKey) return item;
+        return {
+          ...item,
+          likeCount:
+            action === 'like'
+              ? (item.likeCount ?? 0) + 1
+              : action === 'unlike'
+                ? Math.max(0, (item.likeCount ?? 0) - 1)
+                : item.likeCount,
+          saveCount:
+            action === 'save'
+              ? (item.saveCount ?? 0) + 1
+              : action === 'unsave'
+                ? Math.max(0, (item.saveCount ?? 0) - 1)
+                : item.saveCount,
+          shareCount: action === 'share' ? (item.shareCount ?? 0) + 1 : item.shareCount,
+        };
+      };
+
+      setVideos((prev) => prev.map(deltaPatch));
+      setShorts((prev) => prev.map(deltaPatch));
+      setSlugVideo((prev) => (prev ? deltaPatch(prev) : prev));
+      setSlugRelated((prev) => prev.map(deltaPatch));
+      setSlugSuggestions((prev) => prev.map(deltaPatch));
+
+      try {
+        const res = await fetch(`/api/videos/${encodeURIComponent(engageKey)}/engage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action }),
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          key: string;
+          likeCount: number;
+          saveCount: number;
+          shareCount: number;
+        };
+        const applyExact = <
+          T extends {
+            id: string;
+            youtubeId: string;
+            likeCount?: number;
+            saveCount?: number;
+            shareCount?: number;
+          },
+        >(
+          item: T
+        ): T =>
+          item.youtubeId === data.key || item.id === data.key
+            ? {
+                ...item,
+                likeCount: data.likeCount,
+                saveCount: data.saveCount,
+                shareCount: data.shareCount,
+              }
+            : item;
+
+        setVideos((prev) => prev.map(applyExact));
+        setShorts((prev) => prev.map(applyExact));
+        setSlugVideo((prev) => (prev ? applyExact(prev) : prev));
+        setSlugRelated((prev) => prev.map(applyExact));
+        setSlugSuggestions((prev) => prev.map(applyExact));
+      } catch {
+        // ignore transient network failure
+      }
+    },
+    []
+  );
+
+  const handleToggleLike = useCallback(
+    (video: VideoItem) => {
+      const wasLiked = likedIds.includes(video.id);
+      toggleLike(video);
+      void recordServerEngagement(video.youtubeId || video.id, wasLiked ? 'unlike' : 'like');
+    },
+    [likedIds, recordServerEngagement, toggleLike]
+  );
+
+  const handleToggleShortLike = useCallback(
+    (shortId: string) => {
+      const wasLiked = likedIds.includes(shortId);
+      toggleLikeId(shortId);
+      const matched = shorts.find((s) => s.id === shortId);
+      void recordServerEngagement(
+        matched?.youtubeId || shortId,
+        wasLiked ? 'unlike' : 'like'
+      );
+    },
+    [likedIds, recordServerEngagement, shorts, toggleLikeId]
+  );
+
+  const handleToggleSave = useCallback(
+    (video: VideoItem) => {
+      const wasSaved = savedVideos.some((v) => v.id === video.id);
+      toggleSave(video);
+      void recordServerEngagement(video.youtubeId || video.id, wasSaved ? 'unsave' : 'save');
+    },
+    [recordServerEngagement, savedVideos, toggleSave]
+  );
+
+  const handleShareVideo = useCallback(
+    (video: VideoItem) => {
+      void recordServerEngagement(video.youtubeId || video.id, 'share');
+    },
+    [recordServerEngagement]
+  );
+
+  const handleShareShort = useCallback(
+    (short: ShortItem) => {
+      void recordServerEngagement(short.youtubeId || short.id, 'share');
+    },
+    [recordServerEngagement]
   );
 
   const trackAdView = useCallback((adId: string) => {
@@ -1288,7 +1453,8 @@ export default function App() {
               shorts={shorts}
               loading={shortsLoading}
               likedIds={likedIds}
-              onToggleLike={toggleLikeId}
+              onToggleLike={handleToggleShortLike}
+              onShare={handleShareShort}
               onRecordView={handleRecordShortView}
             />
           </div>
@@ -1377,8 +1543,9 @@ export default function App() {
                                 onPlay={handlePlayVideo}
                                 onOpenSlug={(v) => navigateToSlug(v.slug)}
                                 onEnded={handleVideoEnded}
-                                onToggleLike={toggleLike}
-                                onToggleSave={toggleSave}
+                                onToggleLike={handleToggleLike}
+                                onToggleSave={handleToggleSave}
+                                onShare={handleShareVideo}
                                 onCommentCountChange={handleCommentCountChange}
                                 onAdminSaveDescription={adminVerified ? handleAdminSaveDescription : undefined}
                                 onAdminDelete={adminVerified ? handleAdminDeleteVideo : undefined}
@@ -1430,8 +1597,9 @@ export default function App() {
                         commentCount={commentCounts[normalizeCommentVideoId(slugVideo.id)]}
                         onPlay={handlePlayVideo}
                         onEnded={handleVideoEnded}
-                        onToggleLike={toggleLike}
-                        onToggleSave={toggleSave}
+                        onToggleLike={handleToggleLike}
+                        onToggleSave={handleToggleSave}
+                        onShare={handleShareVideo}
                         onCommentCountChange={handleCommentCountChange}
                         onAdminSaveDescription={adminVerified ? handleAdminSaveDescription : undefined}
                         onAdminDelete={adminVerified ? handleAdminDeleteVideo : undefined}
@@ -1467,8 +1635,9 @@ export default function App() {
                               onPlay={handlePlayVideo}
                               onOpenSlug={(v) => navigateToSlug(v.slug)}
                               onEnded={handleVideoEnded}
-                              onToggleLike={toggleLike}
-                              onToggleSave={toggleSave}
+                              onToggleLike={handleToggleLike}
+                              onToggleSave={handleToggleSave}
+                              onShare={handleShareVideo}
                               onCommentCountChange={handleCommentCountChange}
                               onAdminSaveDescription={adminVerified ? handleAdminSaveDescription : undefined}
                               onAdminDelete={adminVerified ? handleAdminDeleteVideo : undefined}
@@ -1613,8 +1782,9 @@ export default function App() {
                               onPlay={handlePlayVideo}
                               onOpenSlug={(v) => navigateToSlug(v.slug)}
                               onEnded={handleVideoEnded}
-                              onToggleLike={toggleLike}
-                              onToggleSave={toggleSave}
+                              onToggleLike={handleToggleLike}
+                              onToggleSave={handleToggleSave}
+                              onShare={handleShareVideo}
                               onCommentCountChange={handleCommentCountChange}
                               onAdminSaveDescription={adminVerified ? handleAdminSaveDescription : undefined}
                               onAdminDelete={adminVerified ? handleAdminDeleteVideo : undefined}

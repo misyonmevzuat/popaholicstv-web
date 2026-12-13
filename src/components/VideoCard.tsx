@@ -51,6 +51,7 @@ interface VideoCardProps {
   onEnded?: (video: VideoItem) => void;
   onToggleLike: (video: VideoItem) => void;
   onToggleSave: (video: VideoItem) => void;
+  onShare?: (video: VideoItem) => void;
   onCommentCountChange?: (videoId: string, nextCount: number) => void;
   onAdminSaveDescription?: (video: VideoItem, nextDescription: string) => Promise<void> | void;
   onAdminDelete?: (video: VideoItem) => Promise<void> | void;
@@ -166,6 +167,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   onEnded,
   onToggleLike,
   onToggleSave,
+  onShare,
   onCommentCountChange,
   onAdminSaveDescription,
   onAdminDelete,
@@ -397,6 +399,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   };
 
   const handleShare = async () => {
+    onShare?.(video);
     const shareUrl =
       video.slug && typeof window !== 'undefined'
         ? `${window.location.origin}/${video.slug}/`
@@ -621,6 +624,11 @@ export const VideoCard: React.FC<VideoCardProps> = ({
             >
               <Heart className={`w-[17px] h-[17px] sm:w-[18px] sm:h-[18px] ${isLiked ? 'fill-current' : ''}`} aria-hidden="true" />
               <span>{isLiked ? 'Liked' : 'Like'}</span>
+              {(video.likeCount ?? 0) > 0 && (
+                <span className="font-mono text-xs tabular-nums opacity-80">
+                  ({(video.likeCount ?? 0).toLocaleString('en-US')})
+                </span>
+              )}
             </button>
 
             <button
@@ -635,6 +643,11 @@ export const VideoCard: React.FC<VideoCardProps> = ({
             >
               <Bookmark className={`w-[17px] h-[17px] sm:w-[18px] sm:h-[18px] ${isSaved ? 'fill-current' : ''}`} aria-hidden="true" />
               <span>{isSaved ? 'Saved' : 'Save'}</span>
+              {(video.saveCount ?? 0) > 0 && (
+                <span className="font-mono text-xs tabular-nums opacity-80">
+                  ({(video.saveCount ?? 0).toLocaleString('en-US')})
+                </span>
+              )}
             </button>
 
             <button
@@ -670,6 +683,11 @@ export const VideoCard: React.FC<VideoCardProps> = ({
                 <>
                   <Share2 className="w-[17px] h-[17px] sm:w-[18px] sm:h-[18px]" aria-hidden="true" />
                   <span>Share</span>
+                  {(video.shareCount ?? 0) > 0 && (
+                    <span className="font-mono text-xs tabular-nums opacity-80">
+                      ({(video.shareCount ?? 0).toLocaleString('en-US')})
+                    </span>
+                  )}
                 </>
               )}
             </button>

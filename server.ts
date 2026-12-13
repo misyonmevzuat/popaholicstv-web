@@ -137,6 +137,7 @@ const CONTACT_MESSAGES_FILE = path.join(DATA_DIR, 'contact-messages.json');
 const COMMENTS_FILE = path.join(DATA_DIR, 'comments.json');
 const BLOGS_FILE = path.join(DATA_DIR, 'blogs.json');
 const ANALYTICS_FILE = path.join(DATA_DIR, 'analytics.json');
+const ENGAGEMENT_FILE = path.join(DATA_DIR, 'video-engagement.json');
 
 interface AffiliateProduct {
   id: string;
@@ -526,13 +527,12 @@ function scheduleSaveViewCounts() {
   saveViewsTimer = setTimeout(() => {
     saveViewsTimer = null;
     try {
-      ensureDataDir();
       const obj = Object.fromEntries(viewCounts.entries());
-      fs.writeFile(VIEWS_FILE, JSON.stringify(obj), () => {});
+      writeJsonAtomic(VIEWS_FILE, obj);
     } catch {
       // ignore disk write errors
     }
-  }, 400);
+  }, 300);
 }
 
 function incrementViewCount(youtubeId: string): number {
@@ -542,11 +542,93 @@ function incrementViewCount(youtubeId: string): number {
   return next;
 }
 
-function withViewCount<T extends { id?: string; youtubeId: string }>(item: T): T & { viewCount: number } {
-  const key = item.youtubeId || item.id || '';
+// --- Self-Hosted VPS Engagement Counts (Likes, Saves, Shares -> data/video-engagement.json) ---
+interface VideoEngagementRecord {
+  likes: number;
+  saves: number;
+  shares: number;
+}
+
+const engagementCounts = new Map<string, VideoEngagementRecord>();
+let saveEngagementTimer: NodeJS.Timeout | null = null;
+
+function loadEngagementCounts() {
+  engagementCounts.clear();
+  try {
+    if (!fs.existsSync(ENGAGEMENT_FILE)) {
+      writeJsonAtomic(ENGAGEMENT_FILE, { videos: {} });
+      return;
+    }
+    const raw = JSON.parse(fs.readFileSync(ENGAGEMENT_FILE, 'utf8')) as {
+      videos?: Record<string, Partial<VideoEngagementRecord>>;
+    };
+    const videosObj = raw?.videos && typeof raw.videos === 'object' ? raw.videos : {};
+    for (const [k, v] of Object.entries(videosObj)) {
+      if (!v || typeof v !== 'object') continue;
+      engagementCounts.set(k, {
+        likes: Math.max(0, Math.floor(Number(v.likes) || 0)),
+        saves: Math.max(0, Math.floor(Number(v.saves) || 0)),
+        shares: Math.max(0, Math.floor(Number(v.shares) || 0)),
+      });
+    }
+  } catch {
+    // ignore corrupt file
+  }
+}
+
+function saveEngagementImmediate() {
+  try {
+    const videos = Object.fromEntries(engagementCounts.entries());
+    writeJsonAtomic(ENGAGEMENT_FILE, { videos });
+  } catch {
+    // ignore disk write error
+  }
+}
+
+function scheduleSaveEngagement() {
+  if (saveEngagementTimer) return;
+  saveEngagementTimer = setTimeout(() => {
+    saveEngagementTimer = null;
+    saveEngagementImmediate();
+  }, 300);
+}
+
+function applyEngagementAction(
+  videoKey: string,
+  action: 'like' | 'unlike' | 'save' | 'unsave' | 'share'
+): VideoEngagementRecord {
+  const current = engagementCounts.get(videoKey) ?? { likes: 0, saves: 0, shares: 0 };
+  const next: VideoEngagementRecord = { ...current };
+  if (action === 'like') next.likes += 1;
+  else if (action === 'unlike') next.likes = Math.max(0, next.likes - 1);
+  else if (action === 'save') next.saves += 1;
+  else if (action === 'unsave') next.saves = Math.max(0, next.saves - 1);
+  else if (action === 'share') next.shares += 1;
+  engagementCounts.set(videoKey, next);
+  scheduleSaveEngagement();
+  return next;
+}
+
+const checkEngageRateLimit = createIpRateLimiter(120, 60_000);
+
+function withViewCount<T extends { id?: string; youtubeId: string }>(
+  item: T
+): T & { viewCount: number; likeCount: number; saveCount: number; shareCount: number } {
+  const primaryKey = item.youtubeId || item.id || '';
+  const fallbackKey = item.id && item.id !== primaryKey ? item.id : '';
+  const viewCount =
+    (primaryKey ? viewCounts.get(primaryKey) : undefined) ??
+    (fallbackKey ? viewCounts.get(fallbackKey) : undefined) ??
+    0;
+  const eng =
+    (primaryKey ? engagementCounts.get(primaryKey) : undefined) ??
+    (fallbackKey ? engagementCounts.get(fallbackKey) : undefined);
   return {
     ...item,
-    viewCount: (key ? viewCounts.get(key) : undefined) ?? 0,
+    viewCount,
+    likeCount: eng?.likes ?? 0,
+    saveCount: eng?.saves ?? 0,
+    shareCount: eng?.shares ?? 0,
   };
 }
 
@@ -3881,6 +3963,7 @@ function injectRouteSeoHtml(html: string, reqPath: string, origin: string): stri
 
 async function startServer() {
   loadViewCounts();
+  loadEngagementCounts();
   loadCatalog();
   loadComments();
   loadBlogs();
@@ -4279,6 +4362,19 @@ async function startServer() {
         deviceType: s.deviceType,
       }));
 
+    let totalViews = 0;
+    for (const count of viewCounts.values()) {
+      totalViews += count;
+    }
+    let totalLikes = 0;
+    let totalSaves = 0;
+    let totalShares = 0;
+    for (const rec of engagementCounts.values()) {
+      totalLikes += rec.likes;
+      totalSaves += rec.saves;
+      totalShares += rec.shares;
+    }
+
     res.json({
       totalUniqueVisitors,
       dailyUniqueVisitors,
@@ -4299,6 +4395,13 @@ async function startServer() {
       topVideos,
       dailyTrend: Array.from(dailyMap.values()),
       recentSessions,
+      engagementTotals: {
+        totalViews,
+        totalLikes,
+        totalSaves,
+        totalShares,
+        totalComments: commentsStore.length,
+      },
       generatedAt: new Date().toISOString(),
     });
   });
@@ -4399,12 +4502,43 @@ async function startServer() {
 
   app.post('/api/videos/:youtubeId/view', (req, res) => {
     const videoKey = String(req.params.youtubeId || '').trim();
-    if (!/^[a-zA-Z0-9_-]{4,80}$/.test(videoKey)) {
+    if (!/^[a-zA-Z0-9_.:-]{2,160}$/.test(videoKey)) {
       res.status(400).json({ error: 'Invalid video id' });
       return;
     }
     const viewCount = incrementViewCount(videoKey);
     res.json({ youtubeId: videoKey, viewCount });
+  });
+
+  app.post('/api/videos/:key/engage', (req, res) => {
+    const rate = checkEngageRateLimit(getClientIp(req));
+    if (!rate.allowed) {
+      res.status(429).json({ error: 'Too many requests' });
+      return;
+    }
+    const videoKey = String(req.params.key || '').trim();
+    if (!/^[a-zA-Z0-9_.:-]{2,160}$/.test(videoKey)) {
+      res.status(400).json({ error: 'Invalid video key' });
+      return;
+    }
+    const action = typeof req.body?.action === 'string' ? req.body.action.trim() : '';
+    if (
+      action !== 'like' &&
+      action !== 'unlike' &&
+      action !== 'save' &&
+      action !== 'unsave' &&
+      action !== 'share'
+    ) {
+      res.status(400).json({ error: 'Unsupported engagement action' });
+      return;
+    }
+    const updated = applyEngagementAction(videoKey, action);
+    res.json({
+      key: videoKey,
+      likeCount: updated.likes,
+      saveCount: updated.saves,
+      shareCount: updated.shares,
+    });
   });
 
   // --- Self-Hosted VPS Comments API (data/comments.json) ---

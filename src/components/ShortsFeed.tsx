@@ -18,6 +18,7 @@ interface ShortsFeedProps {
   loading: boolean;
   likedIds?: string[];
   onToggleLike?: (shortId: string) => void;
+  onShare?: (short: ShortItem) => void;
   onRecordView?: (youtubeId: string) => void;
 }
 
@@ -33,6 +34,7 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
   loading,
   likedIds = [],
   onToggleLike,
+  onShare,
   onRecordView,
 }) => {
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -162,6 +164,7 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
   }, [activeSlideIndex, scrollToSlide]);
 
   const handleShareShort = async (short: ShortItem) => {
+    onShare?.(short);
     const shareUrl = `https://www.youtube.com/watch?v=${short.youtubeId}`;
     if (navigator.share) {
       try {
@@ -357,7 +360,7 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
                         onClick={() => onToggleLike(short.id)}
                         aria-pressed={isLiked}
                         aria-label={isLiked ? 'Unlike Short' : 'Like Short'}
-                        className={`min-h-[38px] min-w-[38px] rounded-xl flex items-center justify-center transition-colors ${
+                        className={`min-h-[38px] px-2 rounded-xl inline-flex items-center justify-center gap-1 transition-colors ${
                           isLiked
                             ? 'bg-[#E07E33]/20 text-[#EE8B42]'
                             : 'text-zinc-300 hover:bg-white/10'
@@ -367,6 +370,11 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
                           className={`w-4 h-4 ${isLiked ? 'fill-current' : ''}`}
                           aria-hidden="true"
                         />
+                        {(short.likeCount ?? 0) > 0 && (
+                          <span className="text-[11px] font-mono tabular-nums">
+                            {short.likeCount}
+                          </span>
+                        )}
                       </button>
                     )}
 
