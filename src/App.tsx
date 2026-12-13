@@ -38,6 +38,10 @@ import {
   normalizeCommentVideoId,
 } from './services/commentsApi';
 import {
+  initVisitorAnalyticsSession,
+  trackAnalyticsVideoWatch,
+} from './services/analyticsTracker';
+import {
   MAX_RICH_DESCRIPTION_LENGTH,
   plainTextFromRichHtml,
   sanitizeRichDescriptionHtml,
@@ -365,6 +369,10 @@ export default function App() {
       .catch(() => {});
   }, [fetchPublicBootstrap]);
 
+  useEffect(() => {
+    return initVisitorAnalyticsSession();
+  }, []);
+
   // Listen for browser back/forward navigation between /, /guides/, /guides/{slug}/, and /{slug}/
   useEffect(() => {
     const onPopState = () => {
@@ -421,6 +429,12 @@ export default function App() {
           setSlugSuggestions([]);
           setSlugMatchType(data.matchType || 'exact');
           setPlayingVideoId(data.video.id);
+          trackAnalyticsVideoWatch({
+            videoId: data.video.id || data.video.youtubeId,
+            videoTitle: data.video.title,
+            videoSlug: data.video.slug,
+            categoryLabel: data.video.categoryLabel,
+          });
           if (typeof window !== 'undefined' && data.video.slug) {
             const canonicalPath = `/${data.video.slug}/`;
             if (window.location.pathname !== canonicalPath) {
@@ -740,8 +754,27 @@ export default function App() {
       setPlayingVideoId(video.id);
       recordWatch(video);
       void recordServerView(video.youtubeId || video.id);
+      trackAnalyticsVideoWatch({
+        videoId: video.id || video.youtubeId,
+        videoTitle: video.title,
+        videoSlug: video.slug,
+        categoryLabel: video.categoryLabel,
+      });
     },
     [recordServerView, recordWatch]
+  );
+
+  const handleRecordShortView = useCallback(
+    (viewKey: string) => {
+      void recordServerView(viewKey);
+      const matchedShort = shorts.find((s) => s.youtubeId === viewKey || s.id === viewKey);
+      trackAnalyticsVideoWatch({
+        videoId: matchedShort?.id || viewKey,
+        videoTitle: matchedShort?.title,
+        categoryLabel: matchedShort?.categoryLabel || 'Shorts',
+      });
+    },
+    [recordServerView, shorts]
   );
 
   const navigateToHome = useCallback(
@@ -1256,7 +1289,7 @@ export default function App() {
               loading={shortsLoading}
               likedIds={likedIds}
               onToggleLike={toggleLikeId}
-              onRecordView={recordServerView}
+              onRecordView={handleRecordShortView}
             />
           </div>
         ) : activeTab === 'skincare-guides' && !routeSlug ? (

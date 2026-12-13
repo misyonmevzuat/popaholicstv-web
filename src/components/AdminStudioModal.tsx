@@ -8,6 +8,7 @@ import {
   Check,
   CheckCircle2,
   CheckSquare,
+  Clock,
   Download,
   ExternalLink,
   FileCode2,
@@ -20,19 +21,25 @@ import {
   Lock,
   LogOut,
   Mail,
+  MapPin,
   Megaphone,
+  Monitor,
   Pencil,
   Pin,
+  PlayCircle,
   Plus,
   RotateCcw,
   Save,
   Search,
   Settings,
+  Share2,
   ShieldCheck,
+  Smartphone,
   Square,
   Trash2,
   Tv,
   Upload,
+  Users,
   X,
 } from 'lucide-react';
 import { NICHE_CATEGORIES } from '../constants';
@@ -69,6 +76,7 @@ import type {
   SiteSettings,
   VideoCategoryId,
   VideoItem,
+  VisitorAnalyticsStats,
   YouTubeCandidateItem,
   YouTubeChannelMatch,
   YouTubeChannelResponse,
@@ -88,7 +96,15 @@ interface AdminStudioModalProps {
   onNavigateSlug?: (slug: string) => void;
 }
 
-type StudioTab = 'add-video' | 'manage-videos' | 'blog-manager' | 'ad-manager' | 'wordpress' | 'messages' | 'settings';
+type StudioTab =
+  | 'add-video'
+  | 'manage-videos'
+  | 'blog-manager'
+  | 'ad-manager'
+  | 'analytics'
+  | 'wordpress'
+  | 'messages'
+  | 'settings';
 type AddSubMode = 'single' | 'search' | 'channel' | 'urls';
 type CategoryOption = Exclude<VideoCategoryId, 'all' | 'for-you'> | 'auto';
 
@@ -322,6 +338,10 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [messagesFilter, setMessagesFilter] = useState<'all' | 'unread'>('all');
 
+  // Visitor Analytics state (data/analytics.json)
+  const [analyticsStats, setAnalyticsStats] = useState<VisitorAnalyticsStats | null>(null);
+  const [loadingAnalytics, setLoadingAnalytics] = useState(false);
+
   // Blog Manager state (Skincare Guides)
   const [libBlogs, setLibBlogs] = useState<BlogPostItem[]>([]);
   const [loadingBlogs, setLoadingBlogs] = useState(false);
@@ -495,6 +515,31 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
     }
   }, [adminToken, onSetAdminToken]);
 
+  const loadAnalyticsStats = useCallback(async () => {
+    if (!adminToken) return;
+    setLoadingAnalytics(true);
+    try {
+      const res = await fetch('/api/analytics/stats', {
+        cache: 'no-store',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      if (res.status === 401) {
+        onSetAdminToken(null);
+        return;
+      }
+      if (res.ok) {
+        const data = (await res.json()) as VisitorAnalyticsStats;
+        setAnalyticsStats(data);
+      } else {
+        setErrorBanner('Ziyaretçi istatistikleri yüklenemedi.');
+      }
+    } catch {
+      setErrorBanner('Ziyaretçi istatistikleri yüklenirken ağ hatası oluştu.');
+    } finally {
+      setLoadingAnalytics(false);
+    }
+  }, [adminToken, onSetAdminToken]);
+
   useEffect(() => {
     if (!open) return;
     setAuthError(null);
@@ -511,7 +556,17 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
     void loadAds();
     void loadSiteSettings();
     void loadMessages();
-  }, [open, adminToken, loadLibrary, loadBlogs, loadAds, loadSiteSettings, loadMessages]);
+    void loadAnalyticsStats();
+  }, [
+    open,
+    adminToken,
+    loadLibrary,
+    loadBlogs,
+    loadAds,
+    loadSiteSettings,
+    loadMessages,
+    loadAnalyticsStats,
+  ]);
 
   const kpiStats = useMemo(() => {
     let totalViews = 0;
@@ -2117,6 +2172,12 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
                     { id: 'manage-videos', label: 'Manage Videos', icon: ListVideo },
                     { id: 'blog-manager', label: 'Blog Manager', icon: BookOpen, badge: libBlogs.length },
                     { id: 'ad-manager', label: 'Ad Manager', icon: Megaphone },
+                    {
+                      id: 'analytics',
+                      label: 'Ziyaretçi İstatistikleri',
+                      icon: BarChart3,
+                      badge: analyticsStats?.dailyUniqueVisitors,
+                    },
                     { id: 'wordpress', label: 'WordPress Import', icon: FileCode2 },
                     { id: 'messages', label: 'Messages', icon: Mail, badge: unreadCount },
                     { id: 'settings', label: 'Site & SEO Settings', icon: Settings },
@@ -2141,6 +2202,8 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
                           void loadMessages();
                         } else if (t.id === 'blog-manager') {
                           void loadBlogs();
+                        } else if (t.id === 'analytics') {
+                          void loadAnalyticsStats();
                         }
                       }}
                       className={`min-h-[38px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
@@ -3879,6 +3942,409 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
                         )}
                       </section>
                     </>
+                  )}
+                </div>
+              )}
+
+              {/* Tab: Ziyaretçi İstatistikleri */}
+              {activeTab === 'analytics' && (
+                <div className="space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-50 flex items-center gap-2">
+                        <BarChart3 className="w-4 h-4 text-[#E07E33]" />
+                        <span>Ziyaretçi Takip ve İstatistik Sistemi</span>
+                      </h3>
+                      <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                        Yerel <span className="font-mono">data/analytics.json</span> &amp; GeoIP-Lite verileri (harici servis veya Firebase kullanılmaz)
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={loadingAnalytics}
+                      onClick={() => void loadAnalyticsStats()}
+                      className="min-h-[36px] px-3.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs font-semibold text-zinc-700 dark:text-zinc-200 inline-flex items-center gap-1.5 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-50"
+                    >
+                      {loadingAnalytics ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RotateCcw className="w-3.5 h-3.5" />
+                      )}
+                      <span>Yenile</span>
+                    </button>
+                  </div>
+
+                  {loadingAnalytics && !analyticsStats ? (
+                    <div className="py-12 flex justify-center">
+                      <Loader2 className="w-6 h-6 animate-spin text-[#E07E33]" />
+                    </div>
+                  ) : !analyticsStats ? (
+                    <div className="rounded-xl border border-dashed border-zinc-300 dark:border-zinc-700 p-8 text-center text-xs text-zinc-500 dark:text-zinc-400">
+                      Henüz ziyaretçi verisi bulunamadı.
+                    </div>
+                  ) : (
+                    <div className="space-y-5">
+                      {/* 1-3 + 6b: Primary KPI Summary Cards */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                        <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/80 dark:bg-zinc-900/60 p-4">
+                          <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
+                            <span>Toplam Tekil Ziyaretçi</span>
+                            <Users className="w-4 h-4 text-[#E07E33]" />
+                          </div>
+                          <p className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-zinc-900 dark:text-zinc-50">
+                            {analyticsStats.totalUniqueVisitors.toLocaleString('tr-TR')}
+                          </p>
+                          <p className="mt-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                            Bugün ({analyticsStats.todayDate}):{' '}
+                            <span className="font-mono font-bold">
+                              {analyticsStats.dailyUniqueVisitors.toLocaleString('tr-TR')}
+                            </span>{' '}
+                            tekil
+                          </p>
+                        </div>
+
+                        <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/80 dark:bg-zinc-900/60 p-4">
+                          <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
+                            <span>Ortalama Sitede Kalma</span>
+                            <Clock className="w-4 h-4 text-[#E07E33]" />
+                          </div>
+                          <p className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-zinc-900 dark:text-zinc-50">
+                            {analyticsStats.avgDurationFormatted}
+                          </p>
+                          <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                            <span className="font-mono">sendBeacon</span> oturum süresi ortalaması
+                          </p>
+                        </div>
+
+                        <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/80 dark:bg-zinc-900/60 p-4">
+                          <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
+                            <span>Ziyaretçi Başına Ort. Video</span>
+                            <PlayCircle className="w-4 h-4 text-[#E07E33]" />
+                          </div>
+                          <p className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-zinc-900 dark:text-zinc-50">
+                            {analyticsStats.avgVideosPerVisitor.toFixed(2)}
+                          </p>
+                          <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                            Toplam{' '}
+                            <span className="font-mono font-semibold text-zinc-700 dark:text-zinc-200">
+                              {analyticsStats.totalVideosWatched.toLocaleString('tr-TR')}
+                            </span>{' '}
+                            video izleme
+                          </p>
+                        </div>
+
+                        <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/80 dark:bg-zinc-900/60 p-4">
+                          <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
+                            <span>Mobil / Masaüstü Oranı</span>
+                            <div className="flex items-center gap-1 text-[#E07E33]">
+                              <Smartphone className="w-3.5 h-3.5" />
+                              <Monitor className="w-3.5 h-3.5" />
+                            </div>
+                          </div>
+                          <div className="mt-1.5 flex items-baseline gap-2">
+                            <span className="text-lg font-bold font-mono text-zinc-900 dark:text-zinc-50">
+                              %{analyticsStats.deviceBreakdown.mobilePercent}
+                            </span>
+                            <span className="text-xs text-zinc-400">/</span>
+                            <span className="text-lg font-bold font-mono text-zinc-900 dark:text-zinc-50">
+                              %{analyticsStats.deviceBreakdown.desktopPercent}
+                            </span>
+                          </div>
+                          <svg
+                            viewBox="0 0 100 6"
+                            preserveAspectRatio="none"
+                            className="mt-2 h-2 w-full rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden"
+                            aria-hidden="true"
+                          >
+                            <rect
+                              x="0"
+                              y="0"
+                              width={Math.min(100, Math.max(0, analyticsStats.deviceBreakdown.mobilePercent))}
+                              height="6"
+                              className="fill-[#E07E33]"
+                            />
+                            <rect
+                              x={Math.min(100, Math.max(0, analyticsStats.deviceBreakdown.mobilePercent))}
+                              y="0"
+                              width={Math.min(100, Math.max(0, analyticsStats.deviceBreakdown.desktopPercent))}
+                              height="6"
+                              className="fill-sky-500"
+                            />
+                          </svg>
+                          <div className="mt-1.5 flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400">
+                            <span>Mobil ({analyticsStats.deviceBreakdown.mobile})</span>
+                            <span>Masaüstü ({analyticsStats.deviceBreakdown.desktop})</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* 7-Day Daily Unique Visitors Trend */}
+                      <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/40 p-4 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-300">
+                            Son 7 Günlük Tekil Ziyaretçi Trendi
+                          </h4>
+                          <span className="text-[11px] font-mono text-zinc-400">
+                            Güncelleme: {new Date(analyticsStats.generatedAt).toLocaleTimeString('tr-TR')}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-7 gap-2 items-end pt-1">
+                          {(() => {
+                            const maxVisitors = Math.max(
+                              1,
+                              ...analyticsStats.dailyTrend.map((d) => d.visitors)
+                            );
+                            return analyticsStats.dailyTrend.map((day) => {
+                              const barHeight = Math.max(
+                                4,
+                                Math.round((day.visitors / maxVisitors) * 48)
+                              );
+                              return (
+                                <div
+                                  key={day.date}
+                                  className="flex flex-col items-center justify-end gap-1"
+                                  title={`${day.date}: ${day.visitors} tekil ziyaretçi · ${day.videosWatched} izleme`}
+                                >
+                                  <span className="text-[10px] font-mono font-semibold text-zinc-700 dark:text-zinc-200">
+                                    {day.visitors}
+                                  </span>
+                                  <svg
+                                    viewBox="0 0 28 52"
+                                    className="w-7 h-12"
+                                    aria-hidden="true"
+                                  >
+                                    <rect
+                                      x="2"
+                                      y={52 - barHeight}
+                                      width="24"
+                                      height={barHeight}
+                                      rx="4"
+                                      className="fill-[#E07E33]"
+                                    />
+                                  </svg>
+                                  <span className="text-[10px] font-mono text-zinc-500 dark:text-zinc-400">
+                                    {day.date.slice(5)}
+                                  </span>
+                                </div>
+                              );
+                            });
+                          })()}
+                        </div>
+                      </div>
+
+                      {/* 4 & 5: Countries, Cities, and Traffic Sources */}
+                      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                        {/* Top Countries */}
+                        <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/40 p-4 space-y-3">
+                          <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5">
+                            <Globe className="w-3.5 h-3.5 text-[#E07E33]" />
+                            <span>En Çok Ziyaretçi Gelen Ülkeler</span>
+                          </h4>
+                          {analyticsStats.topCountries.length === 0 ? (
+                            <p className="text-xs text-zinc-500">Henüz ülke verisi yok.</p>
+                          ) : (
+                            <div className="space-y-2.5 max-h-[260px] overflow-y-auto pr-1">
+                              {analyticsStats.topCountries.map((country, idx) => (
+                                <div key={`${country.code}-${country.name}`} className="space-y-1">
+                                  <div className="flex items-center justify-between text-xs">
+                                    <span className="font-medium text-zinc-800 dark:text-zinc-100 truncate">
+                                      <span className="font-mono text-zinc-400 mr-1.5">{idx + 1}.</span>
+                                      {country.name}
+                                    </span>
+                                    <span className="font-mono text-[11px] text-zinc-600 dark:text-zinc-300 shrink-0 ml-2">
+                                      {country.count} (%{country.percentage})
+                                    </span>
+                                  </div>
+                                  <svg
+                                    viewBox="0 0 100 4"
+                                    preserveAspectRatio="none"
+                                    className="h-1.5 w-full rounded-full bg-zinc-100 dark:bg-zinc-800 overflow-hidden"
+                                    aria-hidden="true"
+                                  >
+                                    <rect
+                                      x="0"
+                                      y="0"
+                                      width={Math.min(100, Math.max(0, country.percentage))}
+                                      height="4"
+                                      className="fill-[#E07E33]"
+                                    />
+                                  </svg>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Top Cities */}
+                        <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/40 p-4 space-y-3">
+                          <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5">
+                            <MapPin className="w-3.5 h-3.5 text-[#E07E33]" />
+                            <span>En Çok Ziyaretçi Gelen Şehirler</span>
+                          </h4>
+                          {analyticsStats.topCities.length === 0 ? (
+                            <p className="text-xs text-zinc-500">Henüz şehir verisi yok.</p>
+                          ) : (
+                            <div className="space-y-2.5 max-h-[260px] overflow-y-auto pr-1">
+                              {analyticsStats.topCities.map((city, idx) => (
+                                <div key={`${city.name}-${city.country}`} className="space-y-1">
+                                  <div className="flex items-center justify-between text-xs">
+                                    <span className="font-medium text-zinc-800 dark:text-zinc-100 truncate">
+                                      <span className="font-mono text-zinc-400 mr-1.5">{idx + 1}.</span>
+                                      {city.name}
+                                      <span className="text-[11px] text-zinc-400 ml-1">
+                                        ({city.country})
+                                      </span>
+                                    </span>
+                                    <span className="font-mono text-[11px] text-zinc-600 dark:text-zinc-300 shrink-0 ml-2">
+                                      {city.count} (%{city.percentage})
+                                    </span>
+                                  </div>
+                                  <svg
+                                    viewBox="0 0 100 4"
+                                    preserveAspectRatio="none"
+                                    className="h-1.5 w-full rounded-full bg-zinc-100 dark:bg-zinc-800 overflow-hidden"
+                                    aria-hidden="true"
+                                  >
+                                    <rect
+                                      x="0"
+                                      y="0"
+                                      width={Math.min(100, Math.max(0, city.percentage))}
+                                      height="4"
+                                      className="fill-amber-500"
+                                    />
+                                  </svg>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Traffic Sources */}
+                        <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/40 p-4 space-y-3">
+                          <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5">
+                            <Share2 className="w-3.5 h-3.5 text-[#E07E33]" />
+                            <span>Trafik Kaynakları Dağılımı</span>
+                          </h4>
+                          <div className="space-y-3">
+                            {analyticsStats.trafficSources.map((src) => {
+                              const labelMap: Record<string, string> = {
+                                'Google Search': 'Google Arama',
+                                'Social Media': 'Sosyal Medya',
+                                Direct: 'Doğrudan Giriş',
+                                'Other Referral': 'Diğer Yönlendirmeler',
+                              };
+                              const fillMap: Record<string, string> = {
+                                'Google Search': 'fill-emerald-500',
+                                'Social Media': 'fill-sky-500',
+                                Direct: 'fill-[#E07E33]',
+                                'Other Referral': 'fill-violet-500',
+                              };
+                              return (
+                                <div key={src.source} className="space-y-1">
+                                  <div className="flex items-center justify-between text-xs">
+                                    <span className="font-medium text-zinc-800 dark:text-zinc-100">
+                                      {labelMap[src.source] || src.source}
+                                    </span>
+                                    <span className="font-mono text-[11px] text-zinc-600 dark:text-zinc-300">
+                                      {src.count} (%{src.percentage})
+                                    </span>
+                                  </div>
+                                  <svg
+                                    viewBox="0 0 100 5"
+                                    preserveAspectRatio="none"
+                                    className="h-2 w-full rounded-full bg-zinc-100 dark:bg-zinc-800 overflow-hidden"
+                                    aria-hidden="true"
+                                  >
+                                    <rect
+                                      x="0"
+                                      y="0"
+                                      width={Math.min(100, Math.max(0, src.percentage))}
+                                      height="5"
+                                      className={fillMap[src.source] || 'fill-zinc-500'}
+                                    />
+                                  </svg>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* 6: Top 10 Most Watched Videos */}
+                      <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/40 overflow-hidden">
+                        <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
+                          <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5">
+                            <Film className="w-3.5 h-3.5 text-[#E07E33]" />
+                            <span>En Çok İzlenen İlk 10 Video</span>
+                          </h4>
+                          <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                            Oturum bazlı canlı izlenme sıralaması
+                          </span>
+                        </div>
+
+                        {analyticsStats.topVideos.length === 0 ? (
+                          <div className="p-6 text-center text-xs text-zinc-500 dark:text-zinc-400">
+                            Henüz video izlenme istatistiği kaydedilmedi.
+                          </div>
+                        ) : (
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-left text-xs">
+                              <thead className="bg-zinc-50 dark:bg-zinc-900/70 text-[11px] uppercase text-zinc-500 dark:text-zinc-400">
+                                <tr>
+                                  <th className="py-2.5 px-4 font-semibold w-12">#</th>
+                                  <th className="py-2.5 px-3 font-semibold">Video Başlığı</th>
+                                  <th className="py-2.5 px-3 font-semibold">Kategori</th>
+                                  <th className="py-2.5 px-3 font-semibold text-right">İzlenme</th>
+                                  <th className="py-2.5 px-4 font-semibold text-right">Son İzlenme</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-zinc-200/70 dark:divide-zinc-800/70">
+                                {analyticsStats.topVideos.map((vid, idx) => (
+                                  <tr
+                                    key={vid.videoId}
+                                    className="hover:bg-zinc-50/70 dark:hover:bg-zinc-900/40 transition-colors"
+                                  >
+                                    <td className="py-2.5 px-4 font-mono font-bold text-zinc-400">
+                                      {idx + 1}
+                                    </td>
+                                    <td className="py-2.5 px-3 font-medium text-zinc-900 dark:text-zinc-100 max-w-[340px]">
+                                      <div className="flex items-center gap-2">
+                                        <span className="line-clamp-1">{vid.title}</span>
+                                        {vid.slug && onNavigateSlug && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              onNavigateSlug(vid.slug);
+                                              onClose();
+                                            }}
+                                            className="shrink-0 text-[#E07E33] hover:opacity-80"
+                                            title={`/${vid.slug}/ sayfasını aç`}
+                                          >
+                                            <ExternalLink className="w-3.5 h-3.5" />
+                                          </button>
+                                        )}
+                                      </div>
+                                    </td>
+                                    <td className="py-2.5 px-3">
+                                      <span className="inline-flex items-center rounded-md bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 text-[11px] font-medium text-zinc-600 dark:text-zinc-300">
+                                        {vid.categoryLabel}
+                                      </span>
+                                    </td>
+                                    <td className="py-2.5 px-3 text-right font-mono font-bold text-[#C8641B] dark:text-[#EE8B42]">
+                                      {vid.plays.toLocaleString('tr-TR')}
+                                    </td>
+                                    <td className="py-2.5 px-4 text-right font-mono text-[11px] text-zinc-500 dark:text-zinc-400 whitespace-nowrap">
+                                      {new Date(vid.lastWatchedAt).toLocaleDateString('tr-TR')}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
+                    </div>
                   )}
                 </div>
               )}

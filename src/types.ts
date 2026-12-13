@@ -259,3 +259,51 @@ export interface VideoComment {
   createdAt: string;
 }
 
+export interface VisitorAnalyticsStats {
+  totalUniqueVisitors: number;
+  dailyUniqueVisitors: number;
+  todayDate: string;
+  avgDurationSeconds: number;
+  avgDurationFormatted: string;
+  totalVideosWatched: number;
+  avgVideosPerVisitor: number;
+  topCountries: Array<{
+    name: string;
+    code: string;
+    count: number;
+    percentage: number;
+  }>;
+  topCities: Array<{
+    name: string;
+    country: string;
+    count: number;
+    percentage: number;
+  }>;
+  trafficSources: Array<{
+    source: string;
+    count: number;
+    percentage: number;
+  }>;
+  deviceBreakdown: {
+    mobile: number;
+    desktop: number;
+    mobilePercent: number;
+    desktopPercent: number;
+  };
+  topVideos: Array<{
+    videoId: string;
+    title: string;
+    slug: string;
+    categoryLabel: string;
+    plays: number;
+    lastWatchedAt: string;
+  }>;
+  dailyTrend: Array<{
+    date: string;
+    visitors: number;
+    videosWatched: number;
+  }>;
+  generatedAt: string;
+}
+
+

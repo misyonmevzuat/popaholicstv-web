@@ -3,6 +3,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { getApp, getApps, initializeApp as initializeFirebaseAdminApp } from 'firebase-admin/app';
 import { getAuth as getFirebaseAdminAuth } from 'firebase-admin/auth';
 import fs from 'fs';
+import geoip from 'geoip-lite';
 import http from 'http';
 import path from 'path';
 
@@ -135,6 +136,7 @@ const YOUTUBE_CONFIG_FILE = path.join(DATA_DIR, 'youtube-config.json');
 const CONTACT_MESSAGES_FILE = path.join(DATA_DIR, 'contact-messages.json');
 const COMMENTS_FILE = path.join(DATA_DIR, 'comments.json');
 const BLOGS_FILE = path.join(DATA_DIR, 'blogs.json');
+const ANALYTICS_FILE = path.join(DATA_DIR, 'analytics.json');
 
 interface AffiliateProduct {
   id: string;
@@ -547,6 +549,339 @@ function withViewCount<T extends { id?: string; youtubeId: string }>(item: T): T
     viewCount: (key ? viewCounts.get(key) : undefined) ?? 0,
   };
 }
+
+// --- Local Visitor Analytics (Zero-Firebase, GeoIP-Lite, data/analytics.json) ---
+type TrafficSourceLabel = 'Google Search' | 'Social Media' | 'Direct' | 'Other Referral';
+type DeviceTypeLabel = 'Mobile' | 'Desktop';
+
+interface AnalyticsSessionRecord {
+  sessionId: string;
+  visitorDate: string;
+  startedAt: string;
+  lastSeenAt: string;
+  durationSeconds: number;
+  videosWatched: number;
+  source: TrafficSourceLabel;
+  referrerHost?: string;
+  country: string;
+  countryCode: string;
+  city: string;
+  deviceType: DeviceTypeLabel;
+}
+
+interface AnalyticsVideoPlayRecord {
+  videoId: string;
+  title: string;
+  slug: string;
+  categoryLabel: string;
+  plays: number;
+  lastWatchedAt: string;
+}
+
+interface AnalyticsStore {
+  sessions: AnalyticsSessionRecord[];
+  videoPlays: Record<string, AnalyticsVideoPlayRecord>;
+}
+
+const MAX_ANALYTICS_SESSIONS = 50_000;
+let analyticsStore: AnalyticsStore = { sessions: [], videoPlays: {} };
+const analyticsSessionMap = new Map<string, AnalyticsSessionRecord>();
+let saveAnalyticsTimer: NodeJS.Timeout | null = null;
+
+const regionDisplayNames = (() => {
+  try {
+    return new Intl.DisplayNames(['en'], { type: 'region' });
+  } catch {
+    return null;
+  }
+})();
+
+function normalizeIpForGeo(rawIp: string): string {
+  let ip = String(rawIp || '').trim();
+  if (!ip) return '';
+  if (ip.startsWith('::ffff:')) {
+    ip = ip.slice(7);
+  }
+  // Strip IPv4 port if present (e.g., 1.2.3.4:56789)
+  const ipv4PortMatch = ip.match(/^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/);
+  if (ipv4PortMatch) {
+    ip = ipv4PortMatch[1];
+  }
+  return ip;
+}
+
+function isPrivateOrLoopbackIp(ip: string): boolean {
+  if (!ip || ip === 'unknown' || ip === '::1' || ip === '0:0:0:0:0:0:0:1') return true;
+  if (ip.startsWith('127.') || ip.startsWith('10.') || ip.startsWith('192.168.') || ip.startsWith('169.254.')) {
+    return true;
+  }
+  const match172 = ip.match(/^172\.(\d{1,3})\./);
+  if (match172) {
+    const second = Number(match172[1]);
+    if (second >= 16 && second <= 31) return true;
+  }
+  const lower = ip.toLowerCase();
+  if (lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe80:')) {
+    return true;
+  }
+  return false;
+}
+
+function resolveCountryDisplayName(code: string): string {
+  const upper = String(code || '').trim().toUpperCase();
+  if (!upper || upper === 'XX' || upper === 'ZZ') return 'Unknown';
+  if (upper === 'LOCAL') return 'Localhost / Private';
+  try {
+    const resolved = regionDisplayNames?.of(upper);
+    return resolved || upper;
+  } catch {
+    return upper;
+  }
+}
+
+function lookupGeoFromRequest(req: Request): { country: string; countryCode: string; city: string } {
+  const cleanIp = normalizeIpForGeo(getClientIp(req));
+  const proxyCountryHeader = String(
+    req.headers['cf-ipcountry'] ||
+      req.headers['x-vercel-ip-country'] ||
+      req.headers['x-geoip-country'] ||
+      ''
+  )
+    .trim()
+    .toUpperCase();
+  const proxyCityHeader = String(
+    req.headers['cf-ipcity'] ||
+      req.headers['x-vercel-ip-city'] ||
+      req.headers['x-geoip-city'] ||
+      ''
+  ).trim();
+
+  if (cleanIp && !isPrivateOrLoopbackIp(cleanIp)) {
+    const geo = geoip.lookup(cleanIp);
+    if (geo && geo.country) {
+      const code = geo.country.toUpperCase();
+      const city = (geo.city || '').trim() || (geo.region ? `${geo.region} Region` : 'Unknown');
+      return {
+        country: resolveCountryDisplayName(code),
+        countryCode: code,
+        city: city.slice(0, 80),
+      };
+    }
+  }
+
+  if (proxyCountryHeader && proxyCountryHeader !== 'XX' && proxyCountryHeader !== 'T1' && /^[A-Z]{2}$/.test(proxyCountryHeader)) {
+    return {
+      country: resolveCountryDisplayName(proxyCountryHeader),
+      countryCode: proxyCountryHeader,
+      city: (proxyCityHeader || 'Unknown').slice(0, 80),
+    };
+  }
+
+  if (!cleanIp || isPrivateOrLoopbackIp(cleanIp)) {
+    return {
+      country: 'Localhost / Private',
+      countryCode: 'LOCAL',
+      city: 'Local Dev',
+    };
+  }
+
+  return {
+    country: 'Unknown',
+    countryCode: 'XX',
+    city: 'Unknown',
+  };
+}
+
+function classifyTrafficSource(
+  rawReferrer: unknown,
+  requestHostHeader?: string
+): { source: TrafficSourceLabel; referrerHost?: string } {
+  const refStr = typeof rawReferrer === 'string' ? rawReferrer.trim().slice(0, 500) : '';
+  if (!refStr) return { source: 'Direct' };
+  try {
+    const parsed = new URL(refStr);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    const reqHost = String(requestHostHeader || '')
+      .split(':')[0]
+      .toLowerCase()
+      .replace(/^www\./, '');
+    if (!host || (reqHost && host === reqHost)) {
+      return { source: 'Direct' };
+    }
+    if (/(^|\.)google\.[a-z.]+$/.test(host)) {
+      return { source: 'Google Search', referrerHost: host.slice(0, 80) };
+    }
+    if (
+      /(^|\.)(facebook\.com|fb\.com|fb\.me|instagram\.com|tiktok\.com|t\.co|twitter\.com|x\.com|youtube\.com|youtu\.be|reddit\.com|pinterest\.com|pin\.it|linkedin\.com|snapchat\.com|threads\.net|whatsapp\.com|telegram\.org|t\.me)$/.test(
+        host
+      )
+    ) {
+      return { source: 'Social Media', referrerHost: host.slice(0, 80) };
+    }
+    return { source: 'Other Referral', referrerHost: host.slice(0, 80) };
+  } catch {
+    return { source: 'Direct' };
+  }
+}
+
+function classifyDeviceType(req: Request, clientHint?: unknown): DeviceTypeLabel {
+  if (clientHint === 'Mobile' || clientHint === 'Desktop') {
+    return clientHint;
+  }
+  const ua = String(req.headers['user-agent'] || '');
+  if (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile|Tablet/i.test(ua)) {
+    return 'Mobile';
+  }
+  return 'Desktop';
+}
+
+function formatDurationTurkish(totalSeconds: number): string {
+  const safe = Math.max(0, Math.round(totalSeconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${mins} dk ${secs} sn`;
+}
+
+function loadAnalytics() {
+  analyticsSessionMap.clear();
+  try {
+    if (!fs.existsSync(ANALYTICS_FILE)) {
+      analyticsStore = { sessions: [], videoPlays: {} };
+      writeJsonAtomic(ANALYTICS_FILE, analyticsStore);
+      return;
+    }
+    const raw = JSON.parse(fs.readFileSync(ANALYTICS_FILE, 'utf8')) as Partial<AnalyticsStore>;
+    const sessions: AnalyticsSessionRecord[] = [];
+    if (Array.isArray(raw?.sessions)) {
+      for (const item of raw.sessions.slice(-MAX_ANALYTICS_SESSIONS)) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Partial<AnalyticsSessionRecord>;
+        const sessionId = typeof rec.sessionId === 'string' ? rec.sessionId.trim() : '';
+        if (!sessionId || analyticsSessionMap.has(sessionId)) continue;
+        const startedAt =
+          typeof rec.startedAt === 'string' && !Number.isNaN(Date.parse(rec.startedAt))
+            ? rec.startedAt
+            : new Date().toISOString();
+        const visitorDate =
+          typeof rec.visitorDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rec.visitorDate)
+            ? rec.visitorDate
+            : startedAt.slice(0, 10);
+        const normalized: AnalyticsSessionRecord = {
+          sessionId,
+          visitorDate,
+          startedAt,
+          lastSeenAt:
+            typeof rec.lastSeenAt === 'string' && !Number.isNaN(Date.parse(rec.lastSeenAt))
+              ? rec.lastSeenAt
+              : startedAt,
+          durationSeconds: Math.max(0, Math.min(86400, Math.round(Number(rec.durationSeconds) || 0))),
+          videosWatched: Math.max(0, Math.round(Number(rec.videosWatched) || 0)),
+          source:
+            rec.source === 'Google Search' ||
+            rec.source === 'Social Media' ||
+            rec.source === 'Direct' ||
+            rec.source === 'Other Referral'
+              ? rec.source
+              : 'Direct',
+          referrerHost: typeof rec.referrerHost === 'string' ? rec.referrerHost.slice(0, 80) : undefined,
+          country: typeof rec.country === 'string' && rec.country ? rec.country.slice(0, 80) : 'Unknown',
+          countryCode:
+            typeof rec.countryCode === 'string' && rec.countryCode ? rec.countryCode.slice(0, 12) : 'XX',
+          city: typeof rec.city === 'string' && rec.city ? rec.city.slice(0, 80) : 'Unknown',
+          deviceType: rec.deviceType === 'Mobile' ? 'Mobile' : 'Desktop',
+        };
+        sessions.push(normalized);
+        analyticsSessionMap.set(sessionId, normalized);
+      }
+    }
+
+    const videoPlays: Record<string, AnalyticsVideoPlayRecord> = {};
+    if (raw?.videoPlays && typeof raw.videoPlays === 'object') {
+      for (const [k, v] of Object.entries(raw.videoPlays)) {
+        if (!v || typeof v !== 'object') continue;
+        const rec = v as Partial<AnalyticsVideoPlayRecord>;
+        const videoId = typeof rec.videoId === 'string' && rec.videoId ? rec.videoId : k;
+        videoPlays[k] = {
+          videoId,
+          title: typeof rec.title === 'string' ? rec.title.slice(0, 200) : videoId,
+          slug: typeof rec.slug === 'string' ? rec.slug.slice(0, 120) : '',
+          categoryLabel: typeof rec.categoryLabel === 'string' ? rec.categoryLabel.slice(0, 60) : 'Video',
+          plays: Math.max(0, Math.round(Number(rec.plays) || 0)),
+          lastWatchedAt:
+            typeof rec.lastWatchedAt === 'string' && !Number.isNaN(Date.parse(rec.lastWatchedAt))
+              ? rec.lastWatchedAt
+              : new Date().toISOString(),
+        };
+      }
+    }
+
+    analyticsStore = { sessions, videoPlays };
+  } catch {
+    analyticsStore = { sessions: [], videoPlays: {} };
+  }
+}
+
+function saveAnalyticsImmediate() {
+  try {
+    writeJsonAtomic(ANALYTICS_FILE, analyticsStore);
+  } catch {
+    // ignore disk write failure
+  }
+}
+
+function scheduleSaveAnalytics() {
+  if (saveAnalyticsTimer) return;
+  saveAnalyticsTimer = setTimeout(() => {
+    saveAnalyticsTimer = null;
+    saveAnalyticsImmediate();
+  }, 1200);
+}
+
+function ensureAnalyticsSession(
+  sessionId: string,
+  req: Request,
+  referrerInput?: unknown,
+  deviceHint?: unknown
+): { session: AnalyticsSessionRecord; created: boolean } {
+  const existing = analyticsSessionMap.get(sessionId);
+  if (existing) {
+    return { session: existing, created: false };
+  }
+
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const geo = lookupGeoFromRequest(req);
+  const { source, referrerHost } = classifyTrafficSource(
+    referrerInput ?? req.headers.referer,
+    req.get('host')
+  );
+  const deviceType = classifyDeviceType(req, deviceHint);
+
+  const createdSession: AnalyticsSessionRecord = {
+    sessionId,
+    visitorDate: nowIso.slice(0, 10),
+    startedAt: nowIso,
+    lastSeenAt: nowIso,
+    durationSeconds: 0,
+    videosWatched: 0,
+    source,
+    referrerHost,
+    country: geo.country,
+    countryCode: geo.countryCode,
+    city: geo.city,
+    deviceType,
+  };
+
+  analyticsStore.sessions.push(createdSession);
+  analyticsSessionMap.set(sessionId, createdSession);
+  if (analyticsStore.sessions.length > MAX_ANALYTICS_SESSIONS) {
+    const removed = analyticsStore.sessions.shift();
+    if (removed) analyticsSessionMap.delete(removed.sessionId);
+  }
+  return { session: createdSession, created: true };
+}
+
+const checkAnalyticsRateLimit = createIpRateLimiter(120, 60_000);
 
 function slugifyText(input: string, fallback = 'video'): string {
   const cleaned = input
@@ -3552,6 +3887,7 @@ async function startServer() {
   loadAdsConfig();
   loadSiteSettings();
   loadYoutubeApiKey();
+  loadAnalytics();
 
   const app = express();
   app.set('trust proxy', 1);
@@ -3658,6 +3994,295 @@ async function startServer() {
     const rawParam = String((req.params as Record<string, string>)[0] || '');
     const resolved = resolveVideoByPermalink(rawParam);
     res.json(resolved);
+  });
+
+  // --- Visitor Tracking & Analytics Endpoints (data/analytics.json) ---
+  app.post(
+    '/api/analytics/track',
+    express.text({ type: 'text/plain', limit: '32kb' }),
+    (req, res) => {
+      const rate = checkAnalyticsRateLimit(getClientIp(req));
+      if (!rate.allowed) {
+        res.status(429).json({ error: 'Too many analytics events' });
+        return;
+      }
+
+      let bodyObj: Record<string, unknown> = {};
+      if (typeof req.body === 'string') {
+        try {
+          const parsed = JSON.parse(req.body) as unknown;
+          if (parsed && typeof parsed === 'object') {
+            bodyObj = parsed as Record<string, unknown>;
+          }
+        } catch {
+          res.status(400).json({ error: 'Invalid analytics payload' });
+          return;
+        }
+      } else if (req.body && typeof req.body === 'object') {
+        bodyObj = req.body as Record<string, unknown>;
+      }
+
+      const rawSessionId = typeof bodyObj.sessionId === 'string' ? bodyObj.sessionId.trim() : '';
+      if (!/^[a-zA-Z0-9_-]{8,80}$/.test(rawSessionId)) {
+        res.status(400).json({ error: 'Invalid sessionId' });
+        return;
+      }
+
+      const eventType = typeof bodyObj.event === 'string' ? bodyObj.event.trim() : '';
+      const nowIso = new Date().toISOString();
+
+      if (eventType === 'session_start') {
+        const existedBefore = analyticsSessionMap.has(rawSessionId);
+        const { session } = ensureAnalyticsSession(
+          rawSessionId,
+          req,
+          bodyObj.referrer,
+          bodyObj.deviceType
+        );
+        if (!existedBefore) {
+          scheduleSaveAnalytics();
+        }
+        res.json({
+          ok: true,
+          deduplicated: existedBefore,
+          sessionId: session.sessionId,
+          country: session.country,
+          city: session.city,
+          source: session.source,
+          deviceType: session.deviceType,
+        });
+        return;
+      }
+
+      if (eventType === 'video_watch') {
+        const rawVideoId = typeof bodyObj.videoId === 'string' ? bodyObj.videoId.trim().slice(0, 100) : '';
+        if (!rawVideoId) {
+          res.status(400).json({ error: 'videoId required' });
+          return;
+        }
+
+        const { session } = ensureAnalyticsSession(
+          rawSessionId,
+          req,
+          bodyObj.referrer,
+          bodyObj.deviceType
+        );
+        session.videosWatched += 1;
+        session.lastSeenAt = nowIso;
+
+        const matchedVideo = catalogStore.videos.find(
+          (v) => v.id === rawVideoId || v.youtubeId === rawVideoId
+        );
+        const matchedShort = !matchedVideo
+          ? catalogStore.shorts.find((s) => s.id === rawVideoId || s.youtubeId === rawVideoId)
+          : undefined;
+
+        const videoKey = matchedVideo?.id || matchedShort?.id || rawVideoId;
+        const resolvedTitle =
+          matchedVideo?.title ||
+          matchedShort?.title ||
+          (typeof bodyObj.videoTitle === 'string' && bodyObj.videoTitle.trim()
+            ? bodyObj.videoTitle.trim().slice(0, 200)
+            : videoKey);
+        const resolvedSlug =
+          matchedVideo?.slug ||
+          (typeof bodyObj.videoSlug === 'string' ? bodyObj.videoSlug.trim().slice(0, 120) : '');
+        const resolvedCategory =
+          matchedVideo?.categoryLabel ||
+          matchedShort?.categoryLabel ||
+          (typeof bodyObj.categoryLabel === 'string' && bodyObj.categoryLabel.trim()
+            ? bodyObj.categoryLabel.trim().slice(0, 60)
+            : 'Video');
+
+        const existingPlay = analyticsStore.videoPlays[videoKey];
+        analyticsStore.videoPlays[videoKey] = {
+          videoId: videoKey,
+          title: resolvedTitle,
+          slug: resolvedSlug,
+          categoryLabel: resolvedCategory,
+          plays: (existingPlay?.plays || 0) + 1,
+          lastWatchedAt: nowIso,
+        };
+
+        scheduleSaveAnalytics();
+        res.json({
+          ok: true,
+          videosWatched: session.videosWatched,
+          videoPlays: analyticsStore.videoPlays[videoKey].plays,
+        });
+        return;
+      }
+
+      if (eventType === 'session_end' || eventType === 'heartbeat') {
+        const rawDuration = Number(bodyObj.durationSeconds);
+        const cleanDuration = Number.isFinite(rawDuration)
+          ? Math.max(0, Math.min(86400, Math.round(rawDuration)))
+          : 0;
+
+        const { session } = ensureAnalyticsSession(
+          rawSessionId,
+          req,
+          bodyObj.referrer,
+          bodyObj.deviceType
+        );
+        if (cleanDuration > session.durationSeconds) {
+          session.durationSeconds = cleanDuration;
+        }
+        session.lastSeenAt = nowIso;
+
+        scheduleSaveAnalytics();
+        res.json({
+          ok: true,
+          durationSeconds: session.durationSeconds,
+        });
+        return;
+      }
+
+      res.status(400).json({ error: 'Unsupported analytics event' });
+    }
+  );
+
+  app.get('/api/analytics/stats', requireAdmin, (_req, res) => {
+    const sessions = analyticsStore.sessions;
+    const totalUniqueVisitors = sessions.length;
+    const today = new Date().toISOString().slice(0, 10);
+
+    let dailyUniqueVisitors = 0;
+    let totalDurationSeconds = 0;
+    let totalVideosWatched = 0;
+    let mobileCount = 0;
+    let desktopCount = 0;
+
+    const countryCounts = new Map<string, { name: string; code: string; count: number }>();
+    const cityCounts = new Map<string, { name: string; country: string; count: number }>();
+    const sourceCounts = new Map<TrafficSourceLabel, number>([
+      ['Google Search', 0],
+      ['Social Media', 0],
+      ['Direct', 0],
+      ['Other Referral', 0],
+    ]);
+
+    const dailyMap = new Map<string, { date: string; visitors: number; videosWatched: number }>();
+    for (let offset = 6; offset >= 0; offset--) {
+      const d = new Date(Date.now() - offset * 86_400_000).toISOString().slice(0, 10);
+      dailyMap.set(d, { date: d, visitors: 0, videosWatched: 0 });
+    }
+
+    for (const s of sessions) {
+      if (s.visitorDate === today) {
+        dailyUniqueVisitors += 1;
+      }
+      totalDurationSeconds += s.durationSeconds;
+      totalVideosWatched += s.videosWatched;
+
+      if (s.deviceType === 'Mobile') mobileCount += 1;
+      else desktopCount += 1;
+
+      const dayEntry = dailyMap.get(s.visitorDate);
+      if (dayEntry) {
+        dayEntry.visitors += 1;
+        dayEntry.videosWatched += s.videosWatched;
+      }
+
+      const cKey = `${s.country}__${s.countryCode}`;
+      const existingCountry = countryCounts.get(cKey);
+      if (existingCountry) {
+        existingCountry.count += 1;
+      } else {
+        countryCounts.set(cKey, { name: s.country, code: s.countryCode, count: 1 });
+      }
+
+      const cityKey = `${s.city}__${s.country}`;
+      const existingCity = cityCounts.get(cityKey);
+      if (existingCity) {
+        existingCity.count += 1;
+      } else {
+        cityCounts.set(cityKey, { name: s.city, country: s.country, count: 1 });
+      }
+
+      sourceCounts.set(s.source, (sourceCounts.get(s.source) || 0) + 1);
+    }
+
+    const avgDurationSeconds =
+      totalUniqueVisitors > 0 ? Math.round(totalDurationSeconds / totalUniqueVisitors) : 0;
+    const avgVideosPerVisitor =
+      totalUniqueVisitors > 0
+        ? Number((totalVideosWatched / totalUniqueVisitors).toFixed(2))
+        : 0;
+
+    const denom = Math.max(1, totalUniqueVisitors);
+    const topCountries = Array.from(countryCounts.values())
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 12)
+      .map((item) => ({
+        ...item,
+        percentage: Number(((item.count / denom) * 100).toFixed(1)),
+      }));
+
+    const topCities = Array.from(cityCounts.values())
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 12)
+      .map((item) => ({
+        ...item,
+        percentage: Number(((item.count / denom) * 100).toFixed(1)),
+      }));
+
+    const trafficSources = Array.from(sourceCounts.entries())
+      .map(([source, count]) => ({
+        source,
+        count,
+        percentage: totalUniqueVisitors > 0 ? Number(((count / denom) * 100).toFixed(1)) : 0,
+      }))
+      .sort((a, b) => b.count - a.count);
+
+    const mobilePercent =
+      totalUniqueVisitors > 0 ? Number(((mobileCount / denom) * 100).toFixed(1)) : 0;
+    const desktopPercent =
+      totalUniqueVisitors > 0 ? Number(((desktopCount / denom) * 100).toFixed(1)) : 0;
+
+    const topVideos = Object.values(analyticsStore.videoPlays)
+      .map((entry) => {
+        const liveVideo = catalogStore.videos.find(
+          (v) => v.id === entry.videoId || v.youtubeId === entry.videoId
+        );
+        const liveShort = !liveVideo
+          ? catalogStore.shorts.find(
+              (s) => s.id === entry.videoId || s.youtubeId === entry.videoId
+            )
+          : undefined;
+        return {
+          videoId: entry.videoId,
+          title: liveVideo?.title || liveShort?.title || entry.title,
+          slug: liveVideo?.slug || entry.slug || '',
+          categoryLabel: liveVideo?.categoryLabel || liveShort?.categoryLabel || entry.categoryLabel,
+          plays: entry.plays,
+          lastWatchedAt: entry.lastWatchedAt,
+        };
+      })
+      .sort((a, b) => b.plays - a.plays)
+      .slice(0, 10);
+
+    res.json({
+      totalUniqueVisitors,
+      dailyUniqueVisitors,
+      todayDate: today,
+      avgDurationSeconds,
+      avgDurationFormatted: formatDurationTurkish(avgDurationSeconds),
+      totalVideosWatched,
+      avgVideosPerVisitor,
+      topCountries,
+      topCities,
+      trafficSources,
+      deviceBreakdown: {
+        mobile: mobileCount,
+        desktop: desktopCount,
+        mobilePercent,
+        desktopPercent,
+      },
+      topVideos,
+      dailyTrend: Array.from(dailyMap.values()),
+      generatedAt: new Date().toISOString(),
+    });
   });
 
   app.post('/api/ads/:adId/view', (req, res) => {
