@@ -4040,7 +4040,7 @@ async function startServer() {
           bodyObj.deviceType
         );
         if (!existedBefore) {
-          scheduleSaveAnalytics();
+          saveAnalyticsImmediate();
         }
         res.json({
           ok: true,
@@ -4262,6 +4262,23 @@ async function startServer() {
       .sort((a, b) => b.plays - a.plays)
       .slice(0, 10);
 
+    const recentSessions = [...sessions]
+      .sort((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt))
+      .slice(0, 20)
+      .map((s) => ({
+        sessionId: s.sessionId,
+        startedAt: s.startedAt,
+        lastSeenAt: s.lastSeenAt,
+        durationSeconds: s.durationSeconds,
+        durationFormatted: formatDurationTurkish(s.durationSeconds),
+        videosWatched: s.videosWatched,
+        source: s.source,
+        country: s.country,
+        countryCode: s.countryCode,
+        city: s.city,
+        deviceType: s.deviceType,
+      }));
+
     res.json({
       totalUniqueVisitors,
       dailyUniqueVisitors,
@@ -4281,6 +4298,7 @@ async function startServer() {
       },
       topVideos,
       dailyTrend: Array.from(dailyMap.values()),
+      recentSessions,
       generatedAt: new Date().toISOString(),
     });
   });

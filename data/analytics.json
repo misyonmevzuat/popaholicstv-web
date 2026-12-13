@@ -1,4 +1,19 @@
 {
-  "sessions": [],
+  "sessions": [
+    {
+      "sessionId": "sess_af62e96c1636420388f49864d5a40652",
+      "visitorDate": "2026-12-13",
+      "startedAt": "2026-12-13T22:21:24.856Z",
+      "lastSeenAt": "2026-12-13T22:21:58.312Z",
+      "durationSeconds": 2345,
+      "videosWatched": 0,
+      "source": "Other Referral",
+      "referrerHost": "ais-dev-aq52laz4s2lcathlzhwalw-311516224816.europe-west1.run.app",
+      "country": "Türkiye",
+      "countryCode": "TR",
+      "city": "Istanbul",
+      "deviceType": "Desktop"
+    }
+  ],
   "videoPlays": {}
 }

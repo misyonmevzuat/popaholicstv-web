@@ -303,6 +303,19 @@ export interface VisitorAnalyticsStats {
     visitors: number;
     videosWatched: number;
   }>;
+  recentSessions?: Array<{
+    sessionId: string;
+    startedAt: string;
+    lastSeenAt: string;
+    durationSeconds: number;
+    durationFormatted: string;
+    videosWatched: number;
+    source: string;
+    country: string;
+    countryCode: string;
+    city: string;
+    deviceType: 'Mobile' | 'Desktop';
+  }>;
   generatedAt: string;
 }
 
