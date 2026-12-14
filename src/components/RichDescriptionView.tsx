@@ -175,7 +175,10 @@ export const RichDescriptionView: React.FC<RichDescriptionViewProps> = ({
   variant = 'compact',
 }) => {
   const nodes = useMemo(() => {
-    const clean = sanitizeRichDescriptionHtml(html);
+    const clean =
+      variant === 'article'
+        ? sanitizeRichDescriptionHtml(html, { maxVisibleChars: 100000, maxHtmlLength: 120000 })
+        : sanitizeRichDescriptionHtml(html);
     if (!clean) return [];
     if (typeof DOMParser === 'undefined') {
       return [clean];

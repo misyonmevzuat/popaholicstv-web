@@ -657,8 +657,12 @@ const ALLOWED_DOM_TAGS = new Set([
  * Converts sanitized HTML into fresh, safe DOM nodes owned by `targetDoc`
  * so the contentEditable editor never assigns `innerHTML`.
  */
-export function parseRichHtmlToSafeDomNodes(rawHtml: string, targetDoc: Document): Node[] {
-  const sanitized = sanitizeRichDescriptionHtml(rawHtml);
+export function parseRichHtmlToSafeDomNodes(
+  rawHtml: string,
+  targetDoc: Document,
+  options: number | SanitizeRichOptions = MAX_RICH_DESCRIPTION_LENGTH
+): Node[] {
+  const sanitized = sanitizeRichDescriptionHtml(rawHtml, options);
   if (!sanitized || typeof DOMParser === 'undefined') return [];
 
   const parsed = new DOMParser().parseFromString(sanitized, 'text/html');

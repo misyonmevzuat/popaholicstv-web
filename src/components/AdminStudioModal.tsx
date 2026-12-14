@@ -1602,10 +1602,10 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
         : `/api/admin/blogs/${encodeURIComponent(editingBlogId!)}`;
       const method = isNew ? 'POST' : 'PUT';
 
-      const cleanContent = sanitizeRichDescriptionHtml(
-        blogDraft.contentHtml,
-        MAX_RICH_DESCRIPTION_LENGTH
-      );
+      const cleanContent = sanitizeRichDescriptionHtml(blogDraft.contentHtml, {
+        maxVisibleChars: 100000,
+        maxHtmlLength: 120000,
+      });
       const wordCount = plainTextFromRichHtml(cleanContent).split(/\s+/).filter(Boolean).length;
       const estimatedRead = Math.max(1, Number(blogDraft.readTimeMinutes) || Math.ceil(wordCount / 180));
 
@@ -3253,7 +3253,8 @@ export const AdminStudioModal: React.FC<AdminStudioModalProps> = ({
                               setBlogDraft((prev) => ({ ...prev, contentHtml: nextHtml }))
                             }
                             minHeightClass="min-h-[200px]"
-                            maxLength={MAX_RICH_DESCRIPTION_LENGTH}
+                            maxVisibleChars={100000}
+                            maxLength={120000}
                             ariaLabel="Skincare guide article editor"
                           />
                         </div>

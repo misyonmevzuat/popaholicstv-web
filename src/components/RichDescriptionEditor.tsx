@@ -105,7 +105,10 @@ export const RichDescriptionEditor: React.FC<RichDescriptionEditorProps> = ({
       return;
     }
     lastEmittedRef.current = normalizedIncoming;
-    const nodes = parseRichHtmlToSafeDomNodes(normalizedIncoming, document);
+    const nodes = parseRichHtmlToSafeDomNodes(normalizedIncoming, document, {
+      maxVisibleChars,
+      maxHtmlLength: maxLength,
+    });
     el.replaceChildren(...nodes);
   }, [maxLength, maxVisibleChars, value]);
 
